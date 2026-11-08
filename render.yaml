@@ -1,0 +1,10 @@
+# Render.com blueprint: a free web service running the game server.
+# The server is plain Python (standard library only), so there's nothing to install.
+services:
+  - type: web
+    name: rift-rumble
+    runtime: python
+    plan: free
+    buildCommand: "echo nothing to build"
+    startCommand: "python3 server.py"
+    healthCheckPath: /
