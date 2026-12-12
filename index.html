@@ -2,15 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Rift Rumble</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/icon-180.png">
+<meta name="theme-color" content="#121620">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rift Rumble">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <style>
   :root { --blue:#3d7bff; --red:#e5484d; --chaos:#b14dff; --bg:#121620; --panel:#1d2433; --line:#3a4560;
           --common:#5fc8ff; --rare:#ffa53d; --epic:#c86bff; }
-  * { box-sizing:border-box; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
+  * { box-sizing:border-box; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; }
   html,body { margin:0; height:100%; background:var(--bg); color:#fff; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; overflow:hidden; touch-action:none; }
   button { font-family:inherit; }
-  #app { height:100%; display:flex; flex-direction:column; align-items:center; }
+  /* env(safe-area-*) keeps things clear of the notch and the home bar */
+  #app { height:100%; padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); display:flex; flex-direction:column; align-items:center; }
   #stage { position:relative; flex:1; display:flex; align-items:center; justify-content:center; width:100%; min-height:0; }
   #c, #ov { position:absolute; inset:0; width:100%; height:100%; display:block; }
   #ov { pointer-events:none; }
@@ -46,11 +55,11 @@
   #toast { position:absolute; bottom:12px; left:50%; transform:translateX(-50%); background:#000d; padding:7px 14px; border-radius:10px; font-weight:700; font-size:14px; opacity:0; transition:opacity .2s; pointer-events:none; max-width:90%; text-align:center; }
 
   /* Hand */
-  #bar { width:100%; max-width:540px; padding:6px 10px 10px; display:flex; flex-direction:column; gap:6px; }
+  #bar { width:100%; max-width:540px; padding:6px 10px max(10px, env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:6px; }
   #row { display:flex; gap:6px; align-items:stretch; }
   #nextWrap { width:44px; display:flex; flex-direction:column; align-items:center; justify-content:center; font-size:10px; color:#aab; font-weight:800; }
   #next { width:40px; height:50px; border-radius:8px; background:#2a3142; display:flex; align-items:center; justify-content:center; font-size:22px; margin-top:2px; border:2px solid #3a4560; }
-  #hand { flex:1; display:grid; grid-template-columns:repeat(4,1fr); gap:7px; }
+  #hand { flex:1; min-width:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; }
   .card { position:relative; height:88px; border-radius:10px; background:linear-gradient(#3a4560,#262d40); border:2px solid #4a5675; display:flex; flex-direction:column; align-items:center; justify-content:center; cursor:pointer; transition:transform .1s, border-color .1s; touch-action:none; }
   .card .ico { font-size:31px; line-height:1; }
   .card .nm { font-size:10.5px; font-weight:800; margin-top:4px; text-align:center; line-height:1.1; padding:0 2px; }
@@ -68,7 +77,7 @@
 
   /* Overlays */
   /* Every full-screen menu scrolls when it's taller than the screen; auto margins keep it centred when it fits */
-  .overlay { position:fixed; inset:0; background:#0b0e16f2; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:12px; z-index:5; padding:20px; text-align:center; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
+  .overlay { position:fixed; inset:0; background:#0b0e16f2; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:12px; z-index:5; padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom)); text-align:center; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
   .overlay > :first-child { margin-top:auto; }
   .overlay > :last-child { margin-bottom:auto; }
   .overlay > * { flex-shrink:0; }
@@ -175,6 +184,34 @@
   #sbTools { display:flex; flex-wrap:wrap; gap:5px; justify-content:center; }
   #sbTools .chip { font-size:11.5px; padding:6px 10px; }
   #sbSide.blue { background:#2d5fd6; } #sbSide.red { background:#c0393e; }
+  /* game feel */
+  .card.carried { transition:none; animation:none !important; z-index:4; border-color:#ffd34d !important; box-shadow:0 14px 26px #000a; }
+  .card.carried.out { transition:transform .12s, opacity .12s; opacity:.35; box-shadow:none; }
+  .card.queued { border-color:#e15cff !important; animation:queuedPulse .7s ease-in-out infinite !important; filter:none !important; }
+  @keyframes queuedPulse { 50% { box-shadow:0 0 20px #e15cff; transform:translateY(-5px); } }
+  .bump { animation:bump .32s cubic-bezier(.3,1.7,.5,1); }
+  @keyframes bump { 35% { scale:1.35; } }
+  #energy.bump { animation:noEnergy .3s; }
+  @keyframes noEnergy { 20%,60% { translate:-6px 0; border-color:#ff6b6e; } 40%,80% { translate:6px 0; border-color:#ff6b6e; } }
+  #enum { transform-origin:left center; }
+  #energy.full { border-color:#f3b8ff; animation:fullGlow .9s ease-in-out infinite; }
+  @keyframes fullGlow { 50% { box-shadow:0 0 18px #e15cffcc; } }
+  #shout { position:absolute; left:0; right:0; top:36%; text-align:center; font-size:clamp(34px, 12vw, 60px); font-weight:900; letter-spacing:1px; pointer-events:none; opacity:0; z-index:3; white-space:nowrap; -webkit-text-stroke:8px #131726; paint-order:stroke fill; }
+  #shout.on { animation:shout 1.3s cubic-bezier(.2,1.5,.4,1) both; }
+  #shout.good { color:#ffd34d; } #shout.bad { color:#ff7b7e; } #shout.go { color:#fff; animation-duration:.9s; } #shout.energy { color:#f09bff; }
+  #shout.count { color:#ffd34d; font-size:84px; opacity:0; animation-duration:.8s; }
+  @keyframes shout { 0% { transform:scale(2.4); opacity:0; } 22% { transform:scale(1); opacity:1; } 70% { transform:scale(1.04); opacity:1; } 100% { transform:scale(.9) translateY(-24px); opacity:0; } }
+  .flycrown { position:fixed; z-index:6; font-size:52px; pointer-events:none; filter:drop-shadow(0 0 12px #ffd34d); }
+  #endStars { display:flex; gap:10px; font-size:58px; }
+  #endStars span { filter:grayscale(1) brightness(.35); }
+  #endStars .got { filter:drop-shadow(0 0 14px #ffd34d99); animation:starIn .45s cubic-bezier(.3,1.9,.5,1) both; }
+  #endStars .got:nth-child(2) { margin-top:-12px; }
+  @keyframes starIn { from { transform:scale(3) rotate(-40deg); opacity:0; } }
+  .btn, .dopt, .chip, .ibtn { transition:transform .12s cubic-bezier(.3,1.7,.5,1); }
+  .btn:active, .dopt:active, .chip:active, .ibtn:active { transform:scale(.94); }
+  #installSteps { text-align:left; margin:10px 0 0; padding-left:22px; line-height:1.45; color:#c3cadc; } #installSteps li { margin-bottom:8px; }
+  /* phones: stack the buttons down the side so they don't cover the score */
+  @media (max-width:520px) { #hudBtns { flex-direction:column; } #enemyMods { top:46px; } }
   #endTitle { font-size:44px; font-weight:900; } #endCrowns { font-size:26px; } #endNote { font-size:13px; color:#9aa3bb; }
 </style>
 </head>
@@ -193,6 +230,7 @@
     <div id="hudBtns"><button class="ibtn" id="camBtn" title="Free camera (C)">🎥</button><button class="ibtn" id="possessBtn" title="Take control of a troop (V)">🎮</button><button class="ibtn" id="muteBtn" title="Sound">🔊</button><button class="ibtn" id="pauseBtn" title="Pause">⏸</button></div>
     <div id="twistTag"><span id="ttxt"></span><div class="bar"><div id="tbar"></div></div></div>
     <div id="banner"><div class="ico" id="bico"></div><div class="big" id="bname"></div><div class="desc" id="bdesc"></div></div>
+    <div id="shout"></div>
     <div id="toast"></div>
     <div id="possessBar" class="hidden"><span>🎮 Controlling <b id="possessName">Troop</b></span><small>WASD / stick: move · mouse: aim · hold click (or ⚔️): charge, release: strike · right-drag: camera</small><button id="releaseBtn">Release</button></div>
     <div id="camHint" class="hidden">🎥 Free camera · drag to look · right-drag or Shift to pan · scroll to zoom · WASD to move · Esc to exit</div>
@@ -223,9 +261,10 @@
   <div class="seg" id="fmtSeg"><button data-fmt="1v1">1 v 1</button><button data-fmt="2v2">2 v 2 (with a bot ally)</button></div>
   <div class="label">BOT DIFFICULTY</div>
   <div class="seg" id="diffSeg"><button data-diff="easy">Easy</button><button data-diff="normal">Normal</button><button data-diff="hard">Hard</button></div>
-  <button class="btn classic" id="friendsBtn" style="background:linear-gradient(#2fbf6a,#1f8a4b)">👥 Play with Friends<small>Same Wi-Fi · 1v1 or 2v2, bots fill empty seats</small></button>
+  <button class="btn classic" id="friendsBtn" style="background:linear-gradient(#2fbf6a,#1f8a4b)">👥 Play with Friends<small>From anywhere · 1v1 or 2v2, bots fill empty seats</small></button>
   <button class="btn ghost" id="sandboxBtn">🧪 Testing Sandbox<small>Unlimited energy · place any card for either team</small></button>
   <button class="btn ghost" id="deckBtn">🃏 Edit Deck<small id="deckSummary"></small></button>
+  <button class="btn ghost hidden" id="installBtn">📲 Get the App<small>Put Rift Rumble on your home screen</small></button>
 </div>
 
 <div id="deck" class="overlay scroll hidden">
@@ -240,6 +279,8 @@
 
 <div id="info" class="overlay modal hidden"><div class="panel" id="infoPanel"></div></div>
 
+<div id="install" class="overlay modal hidden"><div class="panel"><h2>📲 Get the App</h2><ol id="installSteps"></ol><button class="btn classic" id="installClose" style="width:100%">Got it</button></div></div>
+
 <div id="draft" class="overlay hidden">
   <div class="dtitle">🌀 CHAOS PICK</div>
   <div class="label" id="dround"></div>
@@ -252,7 +293,7 @@
 <div id="lobby" class="overlay scroll hidden">
   <h2 style="margin-top:20px">👥 Play with Friends</h2>
   <div id="lobbyHome" class="lobbyBox">
-    <p>Everyone needs to be on the same Wi-Fi. One person hosts and shares the 4-letter code.</p>
+    <p>One person hosts and shares the 4-letter code. Everyone else types it in to join.</p>
     <div class="label">YOUR NAME</div>
     <input id="lobbyName" maxlength="16" placeholder="Your name">
     <button class="btn chaos" id="createRoom">Host a Room</button>
@@ -265,7 +306,7 @@
   <div id="lobbyRoom" class="lobbyBox hidden">
     <div class="label">ROOM CODE</div>
     <div id="roomCode">····</div>
-    <div id="roomLinkRow"><p style="font-size:12px">Friends can open this link on their phone or computer:</p><div id="roomLink"></div></div>
+    <div id="roomLinkRow"><p style="font-size:12px">Friends can open this link on their phone or computer:</p><div id="roomLink"></div><button class="btn classic hidden" id="shareRoom" style="margin-top:8px">Invite a Friend</button></div>
     <div id="seats"></div>
     <div id="hostControls" class="lobbyBox">
       <div class="seg" id="lobbyFmt"><button data-fmt="1v1">1 v 1</button><button data-fmt="2v2">2 v 2</button></div>
@@ -281,11 +322,13 @@
   <h2>Paused</h2>
   <button class="btn classic" id="resumeBtn">Resume</button>
   <button class="btn ghost" id="gfxBtn">✨ Graphics: High</button>
+  <button class="btn ghost hidden" id="hapticBtn">📳 Vibration: On</button>
   <button class="btn ghost" id="quitBtn">Quit to Menu</button>
 </div>
 
 <div id="end" class="overlay hidden">
   <div id="endTitle"></div>
+  <div id="endStars"></div>
   <div id="endCrowns"></div>
   <div id="endNote"></div>
   <button class="btn chaos" id="rematchBtn">Rematch</button>
@@ -296,8 +339,9 @@
 <script>
 // report startup errors on screen and to the server log (helps debug phones)
 (function(){
+  function log(t){ try{ fetch('/log',{method:'POST',body:t}).catch(function(){}); }catch(_){} }   // offline is fine
   function report(msg){
-    try{ fetch('/log',{method:'POST',body:String(msg).slice(0,2000)}); }catch(_){}
+    log(String(msg).slice(0,2000));
     var d=document.getElementById('errBox');
     if(!d){ d=document.createElement('div'); d.id='errBox'; d.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#b00020;color:#fff;font:12px/1.4 monospace;padding:8px;border-radius:8px;white-space:pre-wrap;max-height:40vh;overflow:auto'; (document.body||document.documentElement).appendChild(d); }
     d.textContent+=msg+'\n';
@@ -305,8 +349,8 @@
   window.addEventListener('error',function(e){ report('Error: '+e.message+' @ '+(e.filename||'').split('/').pop()+':'+e.lineno+(e.target&&e.target.src?' (failed to load '+e.target.src+')':'')); },true);
   window.addEventListener('unhandledrejection',function(e){ report('Promise: '+(e.reason&&e.reason.message||e.reason)); });
   if(!window.structuredClone) window.structuredClone=function(o){ return JSON.parse(JSON.stringify(o)); };
-  try{ fetch('/log',{method:'POST',body:'page opened: '+navigator.userAgent+' '+innerWidth+'x'+innerHeight}); }catch(_){}
-  window.addEventListener('load',function(){ setTimeout(function(){ if(!window.THREE) report('three.js did not load (no internet or blocked CDN)'); fetch('/log',{method:'POST',body:'loaded ok, THREE='+!!window.THREE}); },1500); });
+  log('page opened: '+navigator.userAgent+' '+innerWidth+'x'+innerHeight);
+  window.addEventListener('load',function(){ setTimeout(function(){ if(!window.THREE) report('three.js did not load (no internet or blocked CDN)'); log('loaded ok, THREE='+!!window.THREE); },1500); });
 })();
 </script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -323,5 +367,7 @@
 <script src="js/vfx.js"></script>
 <script src="js/net.js"></script>
 <script src="js/ui.js"></script>
+<script src="js/feel.js"></script>
+<script src="js/app.js"></script>
 </body>
 </html>

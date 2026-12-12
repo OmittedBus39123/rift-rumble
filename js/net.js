@@ -19,7 +19,7 @@ const NET = {
       const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
       NET.ws = ws;
       ws.onopen = () => { res(); clearInterval(NET.ka); NET.ka = setInterval(() => NET.raw({ t: 'ping' }), 20000); };   // keep-alive: tunnels drop quiet connections
-      ws.onerror = () => rej(new Error("Couldn't reach the game server. Start it with: python3 server.py"));
+      ws.onerror = () => rej(new Error("Couldn't reach the game server. Check your internet, then try again."));
       ws.onclose = () => { clearInterval(NET.ka); const was = NET.role; NET.ws = null; if (was !== 'local') NET.on.closed && NET.on.closed(); NET.role = 'local'; };
       ws.onmessage = ev => { try { NET.handle(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
     });
@@ -57,7 +57,7 @@ const NET = {
     });
     NET.raw({ t: 'start' });
     NET.inBattle = true;
-    NET.toAll({ a: 'start', mode, difficulty, pidOf: NET.pidOf, seats: seats.map(s => ({ team: s.team, name: s.name, ai: s.ai })) });
+    NET.toAll({ a: 'start', mode, difficulty, pidOf: NET.pidOf, seats: seats.map(s => ({ team: s.team, name: s.name, ai: s.ai, deck: s.deck })) });
     return { mode, seats, difficulty, me: NET.pidOf[NET.id] };
   },
   fromClient(cid, msg) {
@@ -137,7 +137,7 @@ function snapshot() {
 function makeMirror(msg, me) {
   S = { mirror: true, mode: msg.mode, difficulty: msg.difficulty, me, time: 180, overtime: false, over: false, result: null, paused: true,
     ents: [], projs: [], bolts: [], zones: [], fx: [], texts: [], crowns: { blue: 0, red: 0 }, twist: null, lastTwist: null, twistT: 25, shake: 0,
-    players: msg.seats.map((s, i) => ({ pid: i, team: s.team, name: s.name, ai: s.ai, energy: 5, hand: [], queue: [], mods: {}, abilityCd: 0, champ: null, deck: [] })),
+    players: msg.seats.map((s, i) => ({ pid: i, team: s.team, name: s.name, ai: s.ai, energy: 5, hand: [], queue: [], mods: {}, abilityCd: 0, champ: null, deck: s.deck || [] })),
     _byId: new Map(), _pj: new Map(), _bo: new Map(), _zo: new Map(), _fx: new Map() };
 }
 function syncList(map, arr, list, make, upd) {

@@ -18,6 +18,8 @@ let myName = store.get('rr_name', '') || 'Player';
 let muted = !!store.get('rr_mute', false);
 let lastMode = 'chaos', screen = 'menu', userPaused = false;
 let sel = -1, hover = null, dragging = false, handSig = '';
+let drag = null;      // a finger carrying a card: { id, sx, sy, moved, wasSel, field }
+let queued = null;    // a card placed slightly early, waiting for energy: { idx, key, x, y, queued }
 let lobbyMode = 'chaos', lobbyFormat = '1v1';
 
 const me = () => S.players[S.me];
@@ -25,41 +27,63 @@ const myTeamNow = () => me().team;
 
 // ---------- Sound (tiny synth, no files) ----------
 const SFX = (() => {
-  let ac = null; const last = {};
-  const ctxA = () => { if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } return ac; };
-  function tone(f, dur, type = 'square', vol = 0.05, slide = 0) {
+  let ac = null, out = null, hiss = null; const last = {};
+  const ctxA = () => {
+    if (!ac) {
+      try {
+        ac = new (window.AudioContext || window.webkitAudioContext)();
+        // a compressor glues big fights together so small phone speakers don't crackle
+        const c = ac.createDynamicsCompressor(); c.threshold.value = -16; c.ratio.value = 6; c.attack.value = 0.003; c.release.value = 0.18;
+        out = ac.createGain(); out.gain.value = 1.5; out.connect(c).connect(ac.destination);
+        hiss = ac.createBuffer(1, ac.sampleRate, ac.sampleRate); const d = hiss.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      } catch (e) {}
+    }
+    return ac;
+  };
+  const vary = (f, n = 0.08) => f * (1 + (Math.random() - 0.5) * 2 * n);   // no two hits sound identical
+  function tone(f, dur, type = 'square', vol = 0.05, slide = 0, at = 0) {
     const a = ctxA(); if (!a || muted) return;
-    const o = a.createOscillator(), g = a.createGain(), t = a.currentTime;
+    const o = a.createOscillator(), g = a.createGain(), t = a.currentTime + at;
     o.type = type; o.frequency.setValueAtTime(f, t);
     if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f * slide), t + dur);
-    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(a.destination); o.start(t); o.stop(t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.02);
   }
-  function noise(dur, vol = 0.1, lp = 800) {
+  function noise(dur, vol = 0.1, lp = 800, type = 'lowpass', to = 0, at = 0) {
     const a = ctxA(); if (!a || muted) return;
-    const b = a.createBuffer(1, Math.floor(a.sampleRate * dur), a.sampleRate), d = b.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
-    const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
-    s.buffer = b; f.type = 'lowpass'; f.frequency.value = lp; g.gain.value = vol;
-    s.connect(f).connect(g).connect(a.destination); s.start();
+    const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain(), t = a.currentTime + at;
+    s.buffer = hiss; f.type = type; f.frequency.setValueAtTime(lp, t); if (to) f.frequency.exponentialRampToValueAtTime(to, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f).connect(g).connect(out); s.start(t, Math.random() * 0.4, dur + 0.02);
   }
+  const chord = (fs, step, dur, type, vol) => fs.forEach((f, i) => tone(f, dur, type, vol, 0, i * step));
   const defs = {
-    deploy: () => tone(520, 0.12, 'triangle', 0.07, 1.6), hit: () => noise(0.06, 0.05, 1400),
-    shoot: () => tone(880, 0.05, 'square', 0.015, 0.5), boom: () => noise(0.35, 0.16, 500),
-    tower: () => { noise(0.9, 0.3, 300); tone(120, 0.8, 'sawtooth', 0.07, 0.4); },
+    // a whoosh down, then a thunk as the card lands
+    deploy: () => { noise(0.12, 0.05, 500, 'bandpass', 2400); tone(vary(190), 0.16, 'sine', 0.22, 0.4, 0.07); noise(0.07, 0.09, 900, 'lowpass', 0, 0.07); tone(vary(620), 0.1, 'triangle', 0.05, 1.5, 0.07); },
+    hit: () => { noise(0.05, 0.06, vary(1800, 0.25)); tone(vary(210, 0.2), 0.06, 'triangle', 0.05, 0.5); },
+    shoot: () => { tone(vary(820, 0.12), 0.06, 'triangle', 0.025, 0.45); noise(0.04, 0.015, 3500, 'highpass'); },
+    boom: () => { tone(vary(120), 0.35, 'sine', 0.26, 0.35); noise(0.35, 0.16, vary(900, 0.2), 'lowpass', 160); noise(0.05, 0.1, 2600); },
+    tower: () => { tone(95, 1.1, 'sine', 0.4, 0.35); noise(1.2, 0.34, 1400, 'lowpass', 90); noise(0.09, 0.2, 3500); [0.25, 0.4, 0.62, 0.8].forEach(t => noise(0.12, 0.08, vary(700, 0.4), 'lowpass', 0, t)); },
     twist: () => tone(260, 0.45, 'sawtooth', 0.05, 3), pick: () => tone(660, 0.15, 'triangle', 0.08, 1.5),
-    break: () => tone(1400, 0.12, 'square', 0.03, 0.3), zap: () => tone(1800, 0.15, 'sawtooth', 0.04, 0.2),
-    freeze: () => tone(1200, 0.3, 'sine', 0.06, 2), dash: () => tone(300, 0.12, 'sawtooth', 0.03, 3),
-    dig: () => noise(0.4, 0.08, 300),
-    rally: () => [440, 554].forEach((f, i) => setTimeout(() => tone(f, 0.18, 'square', 0.04), i * 90)),
-    win: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.25, 'triangle', 0.08), i * 120)),
-    lose: () => [392, 330, 262].forEach((f, i) => setTimeout(() => tone(f, 0.3, 'triangle', 0.08), i * 160)),
-    error: () => tone(180, 0.12, 'square', 0.04),
+    lift: () => { tone(vary(480, 0.04), 0.06, 'triangle', 0.06, 1.4); noise(0.03, 0.02, 4000, 'highpass'); },
+    drop: () => tone(420, 0.08, 'triangle', 0.05, 0.6), queue: () => { tone(520, 0.07, 'triangle', 0.06); tone(700, 0.09, 'triangle', 0.06, 0, 0.07); },
+    tap: () => tone(vary(540, 0.03), 0.045, 'triangle', 0.06, 0.75), full: () => { tone(880, 0.12, 'sine', 0.05); tone(1320, 0.2, 'sine', 0.05, 0, 0.08); },
+    tick: () => tone(880, 0.06, 'square', 0.035), tock: () => { tone(1180, 0.14, 'square', 0.05); tone(90, 0.15, 'sine', 0.2, 0.6); },
+    horn: () => { [220, 277, 330].forEach(f => tone(f, 0.45, 'sawtooth', 0.035)); tone(440, 0.5, 'triangle', 0.07, 0, 0.12); tone(80, 0.3, 'sine', 0.2, 0.6); },
+    crown: () => chord([523, 659, 784, 1046], 0.08, 0.32, 'triangle', 0.1), lost: () => chord([330, 262, 196], 0.14, 0.4, 'sawtooth', 0.045),
+    star0: () => { tone(659, 0.3, 'triangle', 0.12); tone(110, 0.12, 'sine', 0.2, 0.5); }, star1: () => { tone(784, 0.3, 'triangle', 0.12); tone(120, 0.12, 'sine', 0.2, 0.5); },
+    star2: () => { chord([1046, 1318, 1568], 0.06, 0.5, 'triangle', 0.1); tone(130, 0.15, 'sine', 0.24, 0.5); },
+    break: () => { tone(1400, 0.12, 'square', 0.03, 0.3); noise(0.12, 0.06, 3000, 'highpass'); },
+    zap: () => { tone(vary(1800), 0.15, 'sawtooth', 0.04, 0.2); noise(0.18, 0.12, 5000, 'highpass', 900); tone(90, 0.2, 'sine', 0.22, 0.5); },
+    freeze: () => { tone(1200, 0.3, 'sine', 0.06, 2); noise(0.3, 0.04, 5000, 'highpass'); }, dash: () => noise(0.14, 0.07, 600, 'bandpass', 2600),
+    dig: () => noise(0.4, 0.08, 300), rally: () => chord([440, 554], 0.09, 0.18, 'square', 0.04),
+    win: () => chord([523, 659, 784, 1046, 1318], 0.11, 0.4, 'triangle', 0.09), lose: () => chord([392, 330, 262], 0.16, 0.35, 'triangle', 0.08),
+    error: () => { tone(170, 0.09, 'square', 0.035); tone(140, 0.12, 'square', 0.035, 0, 0.08); },
   };
-  const gap = { hit: 0.07, shoot: 0.07, boom: 0.08, break: 0.1, deploy: 0.05 };
+  const gap = { hit: 0.06, shoot: 0.07, boom: 0.08, break: 0.1, deploy: 0.05 };
   return {
     play(n) { const now = performance.now() / 1000; if (gap[n] && last[n] && now - last[n] < gap[n]) return; last[n] = now; try { defs[n] && defs[n](); } catch (e) {} },
-    unlock() { const a = ctxA(); if (a && a.state === 'suspended') a.resume(); },
+    unlock() { const a = ctxA(); if (a && a.state !== 'running') a.resume().catch(() => {}); },   // iPhones pause sound after a call or app switch
   };
 })();
 
@@ -91,8 +115,8 @@ Hooks.end = res => {
     $('#rematchBtn').className = 'btn ' + (lastMode === 'chaos' ? 'chaos' : 'classic');
     $('#rematchBtn').classList.toggle('hidden', NET.role === 'client');
     $('#endWait').classList.toggle('hidden', NET.role !== 'client');
-    show('end'); SFX.play(outcome === 'win' ? 'win' : 'lose');
-  }, 1000);
+    show('end'); SFX.play(outcome === 'win' ? 'win' : 'lose'); celebrate(mineC, outcome === 'win');
+  }, 1900);
 };
 
 function toast(msg) {
@@ -106,7 +130,7 @@ function show(id) { for (const o of OVERLAYS) $('#' + o).classList.toggle('hidde
 function enterBattle(mode) {
   if (typeof sbKey !== 'undefined') { sbKey = null; $('#sandbox').classList.add('hidden'); $('#row').classList.remove('hidden'); $('#energy').classList.remove('hidden'); }
   if (typeof CAM !== 'undefined') { camSetMode('fixed'); possessArm = false; keys.clear(); }
-  lastMode = mode; screen = 'battle'; userPaused = false; sel = -1; handSig = '';
+  lastMode = mode; screen = 'battle'; userPaused = false; sel = -1; handSig = ''; endDrag(); queued = null;
   $('#stage').classList.toggle('chaos', mode === 'chaos');
   $('#twistTag').style.display = mode === 'chaos' ? '' : 'none';
   show(null);
@@ -297,20 +321,72 @@ function tryDeploy(p) {
   const P0 = me(), key = P0.hand[sel];
   if (!key) return;
   p = snapPlace(key, p);
-  if (costOf(key) > P0.energy) { toast('Not enough energy'); SFX.play('error'); return; }
   if (CARDS[key].champion && P0.champ && P0.champ.alive) { toast('Your champion is already on the field'); SFX.play('error'); return; }
   if (!canDeploy(P0.team, p.x, p.y, key)) { toast(CARDS[key].type === 'building' ? 'Buildings go on your side, clear of towers' : "Can't deploy there"); SFX.play('error'); return; }
+  const short = costOf(key) - P0.energy;
+  if (short > 3) { toast('Not enough energy'); SFX.play('error'); bump($('#energy')); return; }
+  if (short > 0) { queued = { idx: sel, key, x: p.x, y: p.y, queued: true }; sel = -1; SFX.play('queue'); buzz(8); return; }   // drops by itself when energy arrives
   const [cx, cy] = tileToClient(p.x, p.y, 0.4);
-  if (NET.role === 'client') { flyCard(sel, cx, cy); NET.toHost({ a: 'play', idx: sel, x: p.x, y: p.y }); sel = -1; SFX.play('deploy'); placeBurst(key, p.x, p.y); return; }
+  if (NET.role === 'client') { flyCard(sel, cx, cy); NET.toHost({ a: 'play', idx: sel, x: p.x, y: p.y }); sel = -1; SFX.play('deploy'); placeBurst(key, p.x, p.y); landed(key); return; }
   const idx = sel;
-  if (play(S.me, idx, p.x, p.y)) { flyCard(idx, cx, cy); placeBurst(key, p.x, p.y); sel = -1; }
+  if (play(S.me, idx, p.x, p.y)) { flyCard(idx, cx, cy); placeBurst(key, p.x, p.y); landed(key); sel = -1; }
+}
+function landed(key) { const big = costOf(key) >= 5; buzz(big ? 35 : 18); punch(big ? 0.03 : 0.012); }
+// a card placed a moment early goes down as soon as there's enough energy
+function queueTick() {
+  if (!queued || !battleLive()) return;
+  if (me().hand[queued.idx] !== queued.key) { queued = null; return; }
+  if (me().energy < costOf(queued.key)) return;
+  const q = queued, keep = sel; queued = null;
+  sel = q.idx; tryDeploy(q); sel = keep === q.idx ? -1 : keep;
 }
 function tryAbility() {
   if (!battleLive()) return;
   if (NET.role === 'client') NET.toHost({ a: 'ability' });
   else if (!useAbility(S.me)) SFX.play('error');
 }
+// ---- Carrying a card with a finger ----
+// The aim point floats above the fingertip so your thumb never hides it, and
+// slides to the nearest spot where the card is allowed.
+function legalNear(key, p) {
+  if (CARDS[key].type === 'spell') return p;
+  const q = snapPlace(key, p); if (placeOk(key, q)) return q;
+  let best = null, bd = 1e9;
+  for (let y = 0.5; y < H; y++) for (let x = 0.5; x < W; x++) {
+    const d = (x - p.x) ** 2 + (y - p.y) ** 2;
+    if (d < bd && placeOk(key, { x, y })) { bd = d; best = { x, y }; }
+  }
+  return best || q;
+}
+function aimAt(ev) {
+  const key = selectedKey(), top = $('#bar').getBoundingClientRect().top;
+  if (!key || (ev.clientY >= top && !drag.field)) return null;         // still over the cards
+  const lift = Math.min(clamp((drag.moved - 12) * 0.9, 0, 58), Math.max(12, (top - ev.clientY) * 0.9));
+  let x = ev.clientX, y = Math.min(ev.clientY, top - 1) - lift, p = screenToTile(x, y);
+  const r = cv.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  for (let i = 0; !p && i < 24; i++) { x += (cx - x) * 0.06; y += (cy - y) * 0.06; p = screenToTile(x, y); }   // just off the edge: pull back on
+  return p && legalNear(key, p);
+}
+function startDrag(ev, o) { drag = Object.assign({ id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, moved: 0 }, o); }
+function moveDrag(ev) {
+  drag.moved = Math.max(drag.moved, Math.hypot(ev.clientX - drag.sx, ev.clientY - drag.sy));
+  const was = hover; hover = aimAt(ev);
+  if (hover && was && (Math.floor(hover.x) !== Math.floor(was.x) || Math.floor(hover.y) !== Math.floor(was.y)) && navigator.vibrate) buzz(3);
+  const h = !drag.field && handEls && handEls[sel]; if (!h) return;
+  h.el.classList.add('carried'); h.el.classList.toggle('out', !!hover);
+  h.el.style.transform = hover ? 'scale(.82)' : `translate(${ev.clientX - drag.sx}px, ${ev.clientY - drag.sy - 12}px) scale(1.1)`;
+}
+function endDrag() {
+  drag = null;
+  if (handEls) for (const h of handEls) { h.el.classList.remove('carried', 'out'); h.el.style.transform = ''; }
+}
+function dropDrag(ev) {
+  const d = drag, p = aimAt(ev), tapped = d.moved < 12; endDrag(); hover = null;
+  if (p) return tryDeploy(p);
+  if (tapped ? d.wasSel : true) { if (sel >= 0) SFX.play('drop'); sel = -1; }    // tap again, or carry it back, to put it away
+}
 function selectCard(i) {
+  if (queued && queued.idx === i) queued = null;
   sel = sel === i ? -1 : i;
   if (sel >= 0) {
     const k = me().hand[sel], r = me().mods[k];
@@ -321,7 +397,11 @@ function selectCard(i) {
 $('#hand').addEventListener('pointerdown', ev => {
   SFX.unlock();
   const c = ev.target.closest('.card'); if (!c || !battleLive() || S.sandbox) return;
-  selectCard(+c.dataset.i); dragging = sel >= 0; ev.preventDefault();
+  const i = +c.dataset.i; ev.preventDefault();
+  if (ev.pointerType === 'mouse') { selectCard(i); dragging = sel >= 0; return; }
+  if (drag) return;
+  const wasSel = sel === i; if (!wasSel) selectCard(i);
+  startDrag(ev, { wasSel, field: false }); SFX.play('lift'); buzz(8);
 });
 // ---- Camera + possession controls ----
 let possessArm = false;
@@ -373,7 +453,7 @@ window.addEventListener('pointermove', ev => {
   const r = cv.getBoundingClientRect();
   mouse.vx = ev.clientX - mouse.x; mouse.x = ev.clientX; mouse.y = ev.clientY; mouse.type = ev.pointerType;
   mouse.over = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom && !ev.target.closest('#bar, #hudBtns, #possessBar, #joy, #attackBtn, #abilityBtn, #sandbox');
-  hover = toWorld(ev);
+  if (drag) { if (ev.pointerId === drag.id) moveDrag(ev); } else hover = toWorld(ev);
   const pt = ptrs.get(ev.pointerId); if (!pt || screen !== 'battle') return;
   const dx = ev.clientX - pt.x, dy = ev.clientY - pt.y;
   pt.x = ev.clientX; pt.y = ev.clientY;
@@ -389,19 +469,24 @@ window.addEventListener('pointermove', ev => {
   else camOrbit(dx, dy);
 });
 window.addEventListener('pointerup', ev => {
+  if (drag && ev.pointerId === drag.id) { ptrs.delete(ev.pointerId); dropDrag(ev); return; }
   if (dragging) { const p = toWorld(ev); if (p) tryDeploy(p); }
   dragging = false;
   const pt = ptrs.get(ev.pointerId);
   if (pt && pt.attack) fireMouse = false;
   if (pt) { ptrs.delete(ev.pointerId); if (!pt.moved && !pt.done && ptrs.size === 0) canvasClick(toWorld(ev)); }
 });
-window.addEventListener('pointercancel', ev => { const pt = ptrs.get(ev.pointerId); if (pt && pt.attack) fireMouse = false; ptrs.delete(ev.pointerId); });
+window.addEventListener('pointercancel', ev => { if (drag && ev.pointerId === drag.id) { endDrag(); hover = null; } const pt = ptrs.get(ev.pointerId); if (pt && pt.attack) fireMouse = false; ptrs.delete(ev.pointerId); });
 window.addEventListener('blur', () => { fireMouse = false; fireBtn = false; });
 cv.addEventListener('pointerdown', ev => {
-  SFX.unlock(); hover = toWorld(ev);
+  SFX.unlock(); if (drag) return;
+  hover = toWorld(ev);
   const pt = { x: ev.clientX, y: ev.clientY, sx: ev.clientX, sy: ev.clientY, btn: ev.button, moved: false, done: false };
   // classic camera: deploy instantly on press, like before
-  if (CAM.mode === 'fixed' && !possessArm && ev.button === 0) { tryDeploy(hover); pt.done = true; }
+  if (CAM.mode === 'fixed' && !possessArm && ev.pointerType !== 'mouse') {   // fingers: press to aim, lift to place
+    pt.done = true;
+    if (selectedKey() && battleLive()) { startDrag(ev, { wasSel: false, field: true }); hover = aimAt(ev); } else if (queued) { queued = null; SFX.play('drop'); }
+  } else if (CAM.mode === 'fixed' && !possessArm && ev.button === 0) { tryDeploy(hover); pt.done = true; }
   if (CAM.mode === 'possess' && ev.pointerType === 'mouse' && ev.button === 0 && selectedKey() === null) { fireMouse = true; pt.done = true; pt.attack = true; }
   ptrs.set(ev.pointerId, pt);
 });
@@ -629,15 +714,22 @@ function openLobbyRoom() {
   renderLobby();
 }
 function saveName() { myName = ($('#lobbyName').value || 'Player').trim().slice(0, 16) || 'Player'; store.set('rr_name', myName); }
-$('#createRoom').addEventListener('click', async () => {
-  saveName();
-  try { await NET.create(myName, myDeck); } catch (e) { $('#lobbyErr').textContent = e.message; }
-});
-$('#joinRoom').addEventListener('click', async () => {
+// The free online server naps when nobody is playing, so the first connection can take a minute
+let connecting = false;
+async function connectThen(go) {
+  if (connecting) return;
+  connecting = true;
+  const err = $('#lobbyErr'); err.textContent = 'Connecting…';
+  const slow = setTimeout(() => { err.textContent = 'Waking up the server. This can take up to a minute…'; }, 3000);
+  try { await go(); if (err.textContent.endsWith('…')) err.textContent = ''; } catch (e) { err.textContent = e.message; }
+  clearTimeout(slow); connecting = false;
+}
+$('#createRoom').addEventListener('click', () => { saveName(); connectThen(() => NET.create(myName, myDeck)); });
+$('#joinRoom').addEventListener('click', () => {
   saveName();
   const code = $('#joinCode').value.trim().toUpperCase();
   if (code.length !== 4) { $('#lobbyErr').textContent = 'Room codes are 4 letters.'; return; }
-  try { await NET.join(code, myName, myDeck); } catch (e) { $('#lobbyErr').textContent = e.message; }
+  connectThen(() => NET.join(code, myName, myDeck));
 });
 $('#lobbyBack').addEventListener('click', () => { NET.leave(); goMenu(); });
 $('#leaveRoom').addEventListener('click', () => { NET.leave(); openLobbyHome(); });
@@ -686,19 +778,21 @@ NET.on.draft = msg => { if (screen === 'battle') showDraft(msg.label, msg.offers
 let last = performance.now(), lastFrameAt = performance.now();
 function frame(now) {
   lastFrameAt = performance.now();
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const dt = clamp((now - last) / 1000, 0, 0.05); last = now;
+  if (drag && !battleLive()) { endDrag(); hover = null; sel = S && S.sandbox ? sel : -1; }   // paused mid-drag: the card goes back
   if (S) {
     if (screen === 'battle') {
-      controlTick(dt); cursorTick(dt);
+      controlTick(dt); cursorTick(dt); queueTick();
+      const sim = dt * (NET.role === 'client' ? 1 : feelSpeed(dt));   // slow motion when a tower falls
       if (NET.role === 'client') NET.clientFrame(dt);
-      else if (!userPaused || NET.role === 'host') update(dt);
+      else if (!userPaused || NET.role === 'host') update(sim);
       if (NET.role === 'host') NET.hostTick(dt);
       // close the draft screen once everyone has picked
       if (!S.paused && !$('#draft').classList.contains('hidden')) show(userPaused ? 'pause' : null);
     }
     const selKey = selectedKey();
-    draw(selKey, hover);
-    if (screen === 'battle') renderHUD();
+    if (!selKey && queued) draw(queued.key, queued); else draw(selKey, hover);
+    if (screen === 'battle') { renderHUD(); feelTick(dt); }
   }
   requestAnimationFrame(frame);
 }
@@ -720,4 +814,4 @@ goMenu();
 resizeCanvas();
 const roomParam = new URLSearchParams(location.search).get('room');
 if (roomParam) { screen = 'lobby'; openLobbyHome(); $('#lobbyName').value = myName; $('#joinCode').value = roomParam.toUpperCase(); }
-requestAnimationFrame(frame);
+window.addEventListener('load', () => requestAnimationFrame(frame));   // wait for every script (feel.js loads after this one)

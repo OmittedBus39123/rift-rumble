@@ -37,7 +37,7 @@ scene.add(new THREE.HemisphereLight(0xeaf6ff, 0x6a8a4a, 0.55));
 const sun = new THREE.DirectionalLight(0xfff1d6, 0.75);
 sun.position.set(-10, 28, 12);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+{ const sm = matchMedia('(pointer: coarse)').matches ? 1024 : 2048; sun.shadow.mapSize.set(sm, sm); }   // lighter shadows on phones
 Object.assign(sun.shadow.camera, { left: -15, right: 15, top: 21, bottom: -21, near: 5, far: 80 });
 sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03;
 scene.add(sun, sun.target);
@@ -1924,6 +1924,7 @@ function ambient(now) {
 // ---------- Camera ----------
 let viewSign = 1;
 function fitCamera() {
+  camera.zoom = 1;
   camera.aspect = VW / VH;
   const flip = viewSign;
   const dir = new THREE.Vector3(0, Math.sin(CAM_EL), Math.cos(CAM_EL) * flip);
@@ -1974,6 +1975,8 @@ function camZoom(f) { CAM.dist = clamp(CAM.dist * f, CAM.mode === 'possess' ? 3 
 // turn stick/keys (right, forward) into a direction in tile space, relative to the camera
 function steerFromInput(ix, iy) { const b = camBasis(); return { mx: b.rx * ix + b.fx * iy, my: b.rz * ix + b.fz * iy }; }
 function applyCamera(dt) {
+  const zoom = camPunch(dt);
+  if (Math.abs(camera.zoom - zoom) > 1e-5) { camera.zoom = zoom; camera.updateProjectionMatrix(); }
   const fov = CAM.mode === 'possess' ? 46 : 30;
   if (Math.abs(camera.fov - fov) > 0.05) { camera.fov += (fov - camera.fov) * Math.min(1, dt * 5); camera.updateProjectionMatrix(); }
   if (CAM.mode === 'fixed') { camera.position.copy(camHome); camera.lookAt(camTarget); }
@@ -1998,7 +2001,7 @@ function pickOwnTroop(p) {
 
 function resizeCanvas() {
   const st = document.getElementById('stage');
-  VW = Math.max(1, st.clientWidth); VH = Math.max(1, st.clientHeight); PR = Math.min(2, window.devicePixelRatio || 1);
+  VW = Math.max(1, st.clientWidth); VH = Math.max(1, st.clientHeight); PR = Math.min(typeof GFX === 'undefined' ? 2 : GFX.maxPR, window.devicePixelRatio || 1);
   renderer.setPixelRatio(PR); renderer.setSize(VW, VH, false);
   ov.width = Math.round(VW * PR); ov.height = Math.round(VH * PR);
   fitCamera();
@@ -2035,7 +2038,7 @@ function drawOverlay(now) {
       if (!e.alive) continue;
       const [x, y] = proj(e.x, e.y, v.top + 0.5);
       const w = e.r * 1.7 * k, hh = Math.max(6, k * 0.26);
-      obar(x, y, w, hh, e.hp / e.maxhp, TEAMBAR[e.team]);
+      obar(x, y, w, hh, e.hp / e.maxhp, TEAMBAR[e.team]); trailBar(e, x, y, w, hh);
       octx.font = `900 ${Math.max(11, Math.round(k * 0.48))}px system-ui`; octx.textAlign = 'center'; octx.textBaseline = 'bottom';
       octx.lineWidth = 4; octx.strokeStyle = '#000b'; octx.strokeText(Math.ceil(e.hp), x, y - 2); octx.fillStyle = '#fff'; octx.fillText(Math.ceil(e.hp), x, y - 2);
       if (e.king && !e.active) oemoji('💤', x + w / 2 + 8, y - 6 + Math.sin(now * 2) * 3, k * 0.6);
@@ -2047,7 +2050,7 @@ function drawOverlay(now) {
     const hide = (e.stealth && e.team !== myTeam()) || e.under;
     if (!hide && e.deploy <= 0 && (e.hp < e.maxhp || e.maxShield > 0 || e.kind === 'building')) {
       const w = Math.max(18, e.r * 2.1 * k), hh = Math.max(4, k * 0.15);
-      obar(x, y, w, hh, e.hp / e.maxhp, TEAMBAR[e.team]);
+      obar(x, y, w, hh, e.hp / e.maxhp, TEAMBAR[e.team]); if (!e.maxShield) trailBar(e, x, y, w, hh);
       if (e.shield > 0) obar(x, y - hh - 3, w, Math.max(3, hh * 0.75), e.shield / e.maxShield, '#e6ecf5');
     }
     if (e.deploy > 0 && !e.under) {
@@ -2079,6 +2082,7 @@ function drawOverlay(now) {
     octx.restore();
   }
   octx.globalAlpha = 1;
+  drawFeel(now);
 }
 function statusRow(e, x, y, k) {
   const ic = [];
@@ -2086,17 +2090,32 @@ function statusRow(e, x, y, k) {
   ic.forEach((c, i) => oemoji(c, x + (i - (ic.length - 1) / 2) * k * 0.45, y, Math.max(10, k * 0.4)));
 }
 
+// Build every card in play while the battle loads, so nothing stutters when it first appears.
+// Each model is drawn once, too small to see, then set aside (kept, so the graphics stay ready).
+const WARM = new Map(); let warmGroup = null;
+function warmUp() {
+  warmGroup = new THREE.Group(); warmGroup.position.y = 0.5;
+  for (const p of S.players) for (const key of p.deck || p.hand || []) {
+    const id = key + p.team, c = CARDS[key];
+    if (WARM.has(id) || !c || c.type === 'spell') continue;
+    const g = buildModel(key, p.team, c.type).group;
+    g.scale.setScalar(0.0005); g.traverse(o => { o.frustumCulled = false; }); WARM.set(id, g); warmGroup.add(g);
+  }
+  scene.add(warmGroup);
+}
+
 // ---------- Frame ----------
 function draw(selKey, hover) {
   const now = performance.now() / 1000, dt = Math.min(0.05, now - lastT); lastT = now;
-  if (S !== lastS) { resetViews(); lastS = S; }
+  if (warmGroup) { scene.remove(warmGroup); warmGroup = null; }
+  if (S !== lastS) { resetViews(); lastS = S; warmUp(); }
   const vs = myTeam() === 'red' ? -1 : 1;
   if (vs !== viewSign) { viewSign = vs; fitCamera(); }
   frameNo++;
   syncEnts(now, dt); syncProjs(); syncBolts(now); syncZones(now); syncFx();
   tickBodies(dt); tickParticles(dt); tickDecals(dt); ambient(now);
   arena.waterTex.offset.x = (now * 0.05) % 1;
-  updateDeployZone(selKey); updateGhost(selKey, hover, now, dt); updateAimUI(now, dt);
+  updateDeployZone(hover && hover.queued ? null : selKey); updateGhost(selKey, hover, now, dt); updateAimUI(now, dt);
   scene.background.lerp(S.mode === 'chaos' && S.twist ? SKY_CHAOS : SKY, 0.05);
   scene.fog.color.copy(scene.background);
   applyCamera(dt);

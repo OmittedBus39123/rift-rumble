@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get('PORT', 8765))
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 MAX_PLAYERS = 4
+mimetypes.add_type('application/manifest+json', '.webmanifest')
 
 rooms = {}
 _next_id = 1
@@ -198,6 +199,20 @@ async def serve_ws(reader, writer, headers):
         writer.close()
 
 
+def game_version():
+    """Hash of every game file. Installed apps re-download the game when it changes."""
+    h = hashlib.sha1()
+    names = ['index.html', 'sw.js', 'manifest.webmanifest']
+    for d in ('js', 'icons'):
+        folder = os.path.join(ROOT, d)
+        if os.path.isdir(folder):
+            names += [os.path.join(d, f) for f in sorted(os.listdir(folder)) if not f.startswith('.')]
+    for name in names:
+        with open(os.path.join(ROOT, name), 'rb') as f:
+            h.update(name.encode() + f.read())
+    return h.hexdigest()[:12]
+
+
 async def serve_file(writer, method, path):
     rel = unquote(urlsplit(path).path)
     if rel in ('', '/'):
@@ -211,6 +226,8 @@ async def serve_file(writer, method, path):
         return
     with open(full, 'rb') as f:
         body = f.read()
+    if full == os.path.join(ROOT, 'sw.js'):
+        body = body.replace(b'__VERSION__', game_version().encode())
     ctype = mimetypes.guess_type(full)[0] or 'application/octet-stream'
     if ctype.startswith('text/') or ctype.endswith('javascript'):
         ctype += '; charset=utf-8'

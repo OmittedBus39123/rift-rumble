@@ -7,7 +7,7 @@
 
 const GFX = {
   level: (() => { try { return localStorage.getItem('rr_gfx2') || 'high'; } catch (_) { return 'high'; } })(),
-  slowFrames: 0, frames: 0,
+  slowFrames: 0, frames: 0, maxPR: 2,
   opts: { hdr: true, samples: 2, scale: 1 },   // 4x MSAA on a float target was the big cost on Macs
 };
 const hiFx = () => GFX.level === 'high';
@@ -87,7 +87,7 @@ function rebuildComposer() { if (composer) { composer.renderTarget1.dispose(); c
 // ---------- Screen effects ----------
 const SCR = { flash: 0, flashCol: new THREE.Color(1, 1, 1), aberr: 0, hurt: 0 };
 function screenFlash(col, amt) { if (amt > SCR.flash * 0.6) SCR.flashCol.set(col); SCR.flash = Math.min(0.7, Math.max(SCR.flash, amt)); }
-function screenKick(amt) { SCR.aberr = Math.min(0.035, Math.max(SCR.aberr, amt)); }
+function screenKick(amt) { SCR.aberr = Math.min(0.012, Math.max(SCR.aberr, amt * 0.4)); }
 const lowFxDiv = (() => {
   const d = document.createElement('div');
   d.id = 'screenfx';
@@ -99,7 +99,7 @@ const lowFxDiv = (() => {
 function tickScreen(dt) {
   SCR.flash *= Math.exp(-dt * 7);
   SCR.hurt *= Math.exp(-dt * 2.2);
-  SCR.aberr = Math.max(SCR.aberr * Math.exp(-dt * 6), (S.shake || 0) * 0.02);
+  SCR.aberr = Math.max(SCR.aberr * Math.exp(-dt * 6), (S.shake || 0) * 0.01);
   const warm = S.overtime ? 0.6 : 0;
   if (gradePass) {
     const u = gradePass.uniforms;
@@ -289,8 +289,9 @@ function renderScene(dt) {
   // auto-drop to simple graphics if the game is struggling
   if (hiFx() && !document.hidden && dt > 0) {
     GFX.frames++; if (dt > 1 / 26) GFX.slowFrames++;
-    if (GFX.frames >= 240) {
-      if (GFX.slowFrames > 150) { setGfx('low'); if (typeof toast === 'function') toast('Switched to Low graphics for smoother play'); }
+    if (GFX.frames >= 120) {
+      if (GFX.slowFrames > 75 && GFX.maxPR > 1.5 && PR > 1.5) { GFX.maxPR = 1.5; resizeCanvas(); }   // first try: slightly fewer pixels
+      else if (GFX.slowFrames > 75) { setGfx('low'); if (typeof toast === 'function') toast('Switched to Low graphics for smoother play'); }
       GFX.frames = GFX.slowFrames = 0;
     }
   }
