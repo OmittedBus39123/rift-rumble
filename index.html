@@ -44,6 +44,7 @@
   .etag { font-size:9px; font-weight:900; color:#ff8a8d; background:#000b; border-radius:6px; padding:2px 5px; width:100%; text-align:center; }
   .echip { width:22px; height:22px; border-radius:7px; background:#000b; border:2px solid; display:flex; align-items:center; justify-content:center; font-size:12px; }
   .emod { background:#000b; border-radius:8px; padding:2px 6px; font-size:11px; font-weight:800; border-left:4px solid; white-space:nowrap; }
+  #netMsg:empty { display:none; }
   #twistTag { position:absolute; left:50%; top:44px; transform:translateX(-50%); background:#2a0d3dcc; border:2px solid var(--chaos); border-radius:12px; padding:4px 10px; font-weight:800; font-size:13px; display:none; pointer-events:none; min-width:170px; text-align:center; }
   #twistTag .bar { height:4px; background:#fff3; border-radius:2px; margin-top:3px; overflow:hidden; }
   #twistTag .bar div { height:100%; background:var(--chaos); }
@@ -155,7 +156,7 @@
   .card.sel { transform: translateY(-14px) scale(1.07); box-shadow: 0 0 0 2px #ffd34d, 0 10px 22px #ffd34d66; animation: selPulse 1.1s ease-in-out infinite; }
   @keyframes selPulse { 50% { box-shadow: 0 0 0 2px #ffd34d, 0 12px 30px #ffd34daa; } }
   .card.dealt { animation: dealIn .4s cubic-bezier(.25,1.5,.5,1); }
-  @keyframes dealIn { 0% { transform: translate(-80px, 30px) scale(.4) rotate(-16deg); opacity: 0; } 100% { transform: none; opacity: 1; } }
+  @keyframes dealIn { 0% { transform: translateX(var(--dx, -80px)) scale(.45); opacity: .4; } 100% { transform: none; opacity: 1; } }
   .card.ready { animation: readyPop .4s ease-out; }
   @keyframes readyPop { 40% { transform: scale(1.1); box-shadow: 0 0 20px #e15cffcc; } }
   .card .fill { position:absolute; left:0; right:0; top:0; height:0; background:#0a0d16a8; border-radius:8px 8px 0 0; pointer-events:none; z-index:1; }
@@ -163,13 +164,6 @@
   .card.no { filter: grayscale(.55) brightness(.85); }
   .flycard { position:fixed !important; z-index:30; pointer-events:none; margin:0; transition: transform .38s cubic-bezier(.55,0,.85,.35), opacity .38s ease-in; }
   #next.pop { animation: readyPop .35s ease-out; }
-  /* card cursor */
-  #cursorCard { position:fixed; left:0; top:0; z-index:25; pointer-events:none; width:46px; height:56px; border-radius:10px; background:linear-gradient(#3a4560,#262d40); border:2px solid #ffd34d; display:flex; align-items:center; justify-content:center; box-shadow:0 8px 16px #0009; transition: border-color .15s; }
-  #cursorCard .ci { font-size:26px; }
-  #cursorCard .cc { position:absolute; top:-8px; left:-8px; width:21px; height:21px; border-radius:50%; background:#b23fd0; border:2px solid #fff; font-size:11px; font-weight:900; display:flex; align-items:center; justify-content:center; }
-  #cursorCard.bad { border-color:#ff4d4d; filter: saturate(.6); }
-  #cursorCard.pop { animation: ccPop .25s cubic-bezier(.3,1.8,.5,1); }
-  @keyframes ccPop { from { scale: .3; } to { scale: 1; } }
   /* attack button */
   #attackBtn { position:absolute; right:max(100px, calc(50% - 200px)); bottom:22px; width:74px; height:74px; border-radius:50%; border:3px solid #ffb0b2; background:radial-gradient(#e5484d,#8a1f23); color:#fff; font-size:30px; display:flex; flex-direction:column; align-items:center; justify-content:center; touch-action:none; cursor:pointer; z-index:2; box-shadow:0 4px 0 #0007; }
   #attackBtn small { font-size:9px; font-weight:900; }
@@ -186,7 +180,8 @@
   #sbSide.blue { background:#2d5fd6; } #sbSide.red { background:#c0393e; }
   /* game feel */
   .card.carried { transition:none; animation:none !important; z-index:4; border-color:#ffd34d !important; box-shadow:0 14px 26px #000a; }
-  .card.carried.out { transition:transform .12s, opacity .12s; opacity:.35; box-shadow:none; }
+  .card.carried.out { transition:opacity .12s; opacity:0; box-shadow:none; }
+  .card.spent { transition:none; animation:none !important; opacity:0; pointer-events:none; }
   .card.queued { border-color:#e15cff !important; animation:queuedPulse .7s ease-in-out infinite !important; filter:none !important; }
   @keyframes queuedPulse { 50% { box-shadow:0 0 20px #e15cff; transform:translateY(-5px); } }
   .bump { animation:bump .32s cubic-bezier(.3,1.7,.5,1); }
@@ -213,6 +208,25 @@
   /* phones: stack the buttons down the side so they don't cover the score */
   @media (max-width:520px) { #hudBtns { flex-direction:column; } #enemyMods { top:46px; } }
   #endTitle { font-size:44px; font-weight:900; } #endCrowns { font-size:26px; } #endNote { font-size:13px; color:#9aa3bb; }
+
+  /* card pictures */
+  .pic { display:block; width:100%; height:100%; object-fit:cover; pointer-events:none; }
+  .dopt .pic, .ihead .pic { width:60px; height:60px; border-radius:10px; } .dopt .di { flex:none; }
+  .sbc .pic { width:42px; height:42px; border-radius:8px; }
+  #next { overflow:hidden; }
+  .card .ico.art { position:absolute; inset:0; border-radius:8px; overflow:hidden; }
+  .card .ico.art + .nm { position:absolute; left:0; right:0; bottom:0; margin:0; padding:16px 2px 4px; background:linear-gradient(transparent, #000d); border-radius:0 0 8px 8px; text-shadow:0 1px 2px #000; }
+  .grid .card .ico.art + .nm { padding-bottom:15px; }
+  .grid .card .ico.art ~ .type { position:absolute; left:0; right:0; bottom:3px; text-align:center; color:#d5dbea; }
+  /* the hand: tall cards, cost on the bottom edge, gray until you can pay */
+  #bar { gap:13px; }
+  #hand { grid-template-columns:repeat(4, minmax(0, 88px)); justify-content:center; }
+  #hand .card { height:104px; }
+  #hand .cost { top:auto; bottom:-11px; left:50%; margin-left:-13px; width:26px; height:26px; }
+  #hand .mod { top:-8px; bottom:auto; }
+  #hand .card .nm { padding-bottom:15px; }
+  #hand .card.no { filter:none; background:linear-gradient(#44464b, #26282c); }
+  #hand .card.no .ico, #hand .card.no .nm, #hand .card.no .cost { filter:grayscale(1) brightness(.62); }
 </style>
 </head>
 <body>
@@ -231,6 +245,7 @@
     <div id="twistTag"><span id="ttxt"></span><div class="bar"><div id="tbar"></div></div></div>
     <div id="banner"><div class="ico" id="bico"></div><div class="big" id="bname"></div><div class="desc" id="bdesc"></div></div>
     <div id="shout"></div>
+    <div id="netMsg" role="status" style="position:absolute;top:38%;left:50%;transform:translateX(-50%);z-index:30;padding:10px 18px;border-radius:14px;background:#000b;color:#fff;font-weight:800;pointer-events:none;text-align:center"></div>
     <div id="toast"></div>
     <div id="possessBar" class="hidden"><span>🎮 Controlling <b id="possessName">Troop</b></span><small>WASD / stick: move · mouse: aim · hold click (or ⚔️): charge, release: strike · right-drag: camera</small><button id="releaseBtn">Release</button></div>
     <div id="camHint" class="hidden">🎥 Free camera · drag to look · right-drag or Shift to pan · scroll to zoom · WASD to move · Esc to exit</div>
@@ -251,11 +266,11 @@
   </div>
 </div>
 
-<div id="cursorCard" class="hidden"><span class="cc">3</span><span class="ci">🛡️</span></div>
 <div id="menu" class="overlay">
   <h1>RIFT RUMBLE</h1>
   <p>Two lanes, three towers each. Knock down theirs before they knock down yours. Destroy the King tower for an instant win.</p>
   <button class="btn chaos" data-start="chaos">CHAOS MODE<small>Draft Common, Rare and Epic card upgrades + arena twists</small></button>
+  <button class="btn classic" data-start="triple">Triple Draft<small>Build your deck on the spot: pick 1 of 3 cards, eight times</small></button>
   <button class="btn classic" data-start="classic">Classic Battle<small>A straight 3-minute duel</small></button>
   <div class="label">FORMAT</div>
   <div class="seg" id="fmtSeg"><button data-fmt="1v1">1 v 1</button><button data-fmt="2v2">2 v 2 (with a bot ally)</button></div>
@@ -286,7 +301,7 @@
   <div class="label" id="dround"></div>
   <p id="dsub">Choose an upgrade for one of your cards.</p>
   <div id="dopts"></div>
-  <div class="label" style="margin-top:6px">YOUR UPGRADES</div>
+  <div class="label" id="modLabel" style="margin-top:6px">YOUR UPGRADES</div>
   <div id="myMods"></div>
 </div>
 
@@ -310,7 +325,7 @@
     <div id="seats"></div>
     <div id="hostControls" class="lobbyBox">
       <div class="seg" id="lobbyFmt"><button data-fmt="1v1">1 v 1</button><button data-fmt="2v2">2 v 2</button></div>
-      <div class="seg" id="lobbyModeSeg"><button data-mode="chaos">Chaos</button><button data-mode="classic">Classic</button></div>
+      <div class="seg" id="lobbyModeSeg"><button data-mode="chaos">Chaos</button><button data-mode="triple">Triple Draft</button><button data-mode="classic">Classic</button></div>
       <button class="btn chaos" id="startOnline">Start Battle</button>
     </div>
     <p id="clientWait">Waiting for the host to start…</p>
@@ -340,13 +355,15 @@
 // report startup errors on screen and to the server log (helps debug phones)
 (function(){
   function log(t){ try{ fetch('/log',{method:'POST',body:t}).catch(function(){}); }catch(_){} }   // offline is fine
+  var seen={};
   function report(msg){
+    if(seen[msg]) return; seen[msg]=1;   // the same error every frame is reported once
     log(String(msg).slice(0,2000));
     var d=document.getElementById('errBox');
     if(!d){ d=document.createElement('div'); d.id='errBox'; d.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#b00020;color:#fff;font:12px/1.4 monospace;padding:8px;border-radius:8px;white-space:pre-wrap;max-height:40vh;overflow:auto'; (document.body||document.documentElement).appendChild(d); }
     d.textContent+=msg+'\n';
   }
-  window.addEventListener('error',function(e){ report('Error: '+e.message+' @ '+(e.filename||'').split('/').pop()+':'+e.lineno+(e.target&&e.target.src?' (failed to load '+e.target.src+')':'')); },true);
+  window.addEventListener('error',function(e){ if(e.target&&e.target.className==='pic') return; report('Error: '+e.message+' @ '+(e.filename||'').split('/').pop()+':'+e.lineno+(e.target&&e.target.src?' (failed to load '+e.target.src+')':'')); },true);
   window.addEventListener('unhandledrejection',function(e){ report('Promise: '+(e.reason&&e.reason.message||e.reason)); });
   if(!window.structuredClone) window.structuredClone=function(o){ return JSON.parse(JSON.stringify(o)); };
   log('page opened: '+navigator.userAgent+' '+innerWidth+'x'+innerHeight);

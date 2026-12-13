@@ -344,6 +344,8 @@ const PRESETS = [
   { name:'Heat Wave',      cards:['crucible','muster','squire','slingers','gale','firebolt','imps','skyblade'] },
 ];
 const isChampion = k => !!(CARDS[k] && CARDS[k].champion);
+const validDeck = d => Array.isArray(d) && d.length === 8 && new Set(d).size === 8 && d.every(k => CARDS[k]) && d.filter(isChampion).length <= 1;
+const aiDeck = () => pick(PRESETS).cards.slice();
 const DIFF = {
   easy:   { think:1.6, pushAt:9.8, react:0.55, label:'Easy' },
   normal: { think:0.9, pushAt:8.8, react:0.85, label:'Normal' },

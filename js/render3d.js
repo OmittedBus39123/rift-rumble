@@ -1703,11 +1703,9 @@ function updateDeployZone(key) {
   const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height);
   const ok = (x, y) => S.sandbox ? sandboxOk(key, x + 0.5, y + 0.5) : canDeploy(team, x + 0.5, y + 0.5, key);
   const bad = []; for (let y = 0; y < H; y++) { bad.push([]); for (let x = 0; x < W; x++) bad[y].push(!ok(x, y)); }
-  // red fill + diagonal hatching on blocked tiles
-  g.fillStyle = 'rgba(255,45,45,0.36)';
+  // plain red on blocked tiles
+  g.fillStyle = 'rgba(255,40,40,0.32)';
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (bad[y][x]) g.fillRect(x * T, y * T, T, T);
-  g.strokeStyle = 'rgba(255,90,90,0.55)'; g.lineWidth = 2;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (bad[y][x]) { g.beginPath(); g.moveTo(x * T, y * T + T); g.lineTo(x * T + T, y * T); g.stroke(); }
   // bright edge where blocked meets allowed
   g.strokeStyle = 'rgba(255,60,60,0.95)'; g.lineWidth = 3;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -1767,6 +1765,7 @@ function updateGhost(key, hover, now, dt) {
       const cs = 1 / Math.max(1, r * 0.6); ret.userData.chev.forEach(c => c.scale.set(cs, cs, 0.35 * cs));
       if (st.type === 'spell' && st.cyclone) { const path = mesh(new THREE.PlaneGeometry(3.4, 9), flat(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.12, depthWrite: false })), 0, 0.06, -4.5 * (myTeam() === 'blue' ? 1 : -1), obj, false); path.rotation.x = -PI / 2; }
       if (st.type !== 'spell') {
+        const u = ret.userData; u.dashes.visible = u.ring2.visible = u.beam.visible = false; u.chev.forEach(c => { c.visible = false; });   // troops: just the troop on its tile
         const model = new THREE.Group(); obj.add(model); ghost.model = model;
         const n = Math.min(5, st.count || 1);
         for (let i = 0; i < n; i++) {
@@ -1774,7 +1773,7 @@ function updateGhost(key, hover, now, dt) {
           if (n > 1) { const a = i / n * PI * 2 + PI / 2, rr = 0.3 + st.size * 0.9; R.group.position.set(Math.cos(a) * rr, 0, Math.sin(a) * rr); }
           R.group.position.y = R.airH; R.group.rotation.y = myTeam() === 'blue' ? PI : 0;
           for (const m of R.mats) m.userData.outlineParameters = NO_OL;
-          setOpacity(R.mats, 0.55); model.add(R.group);
+          setOpacity(R.mats, 0.7); model.add(R.group);
         }
         if (st.range > 2) {
           const R0 = st.range + st.size, rr = new THREE.Group(); rr.position.y = 0.07; obj.add(rr);
@@ -1804,12 +1803,25 @@ function updateGhost(key, hover, now, dt) {
   u.ring2.scale.setScalar(1 + Math.sin(now * 5) * 0.12);
   u.chev.forEach(c => { c.position.z = 1.25 + Math.sin(now * 6) * 0.12; });
   u.beam.material.opacity = 0.1 + Math.sin(now * 4) * 0.04;
-  if (ghost.model) { ghost.model.position.y = 0.3 + Math.sin(now * 4) * 0.1; ghost.model.rotation.y = Math.sin(now * 1.5) * 0.25; }
-  if (ghost.tile) { ghost.tile.position.set(tgt.x, 0.055, tgt.z); ghost.tile.material.color.copy(col); ghost.tile.material.opacity = 0.18 + ghost.valid * 0.2; }
+  if (ghost.tile) { ghost.tile.position.set(tgt.x, 0.055, tgt.z); ghost.tile.material.color.copy(col); ghost.tile.material.opacity = 0.4; }
   if (ghost.rangeRing) ghost.rangeRing.material.color.copy(col);
   if (ghost.last && Math.hypot(ghost.last.x - hover.x, ghost.last.y - hover.y) > 0.25 && Math.random() < 0.6)
     emit(hover.x, hover.y, 0.15, 1, { tex: STAR, color: col.getHex(), add: true, speed: 0.4, up: 0.8, life: 0.45, grav: 0, size: 0.2, spin: 6 });
   ghost.last = { x: hover.x, y: hover.y };
+  ghost.card = key; ghost.at = sp;
+}
+// the card's name over the see-through troop, and a filling ring while it waits for energy
+function ghostLabel() {
+  if (!ghost.obj || S.over) return;
+  const c = CARDS[ghost.card], cost = costOf(ghost.card), have = S.sandbox ? cost : meP().energy, k = ppt(ghost.at.x, ghost.at.y);
+  const [x, y] = proj(ghost.at.x, ghost.at.y, c.type === 'spell' ? 0.6 : c.air ? 3.2 : 2.3);
+  octx.textAlign = 'center'; octx.textBaseline = 'middle'; octx.lineWidth = 4; octx.strokeStyle = '#000b';
+  octx.font = `900 ${Math.max(13, Math.round(k * 0.6))}px system-ui`;
+  octx.strokeText(c.name, x, y); octx.fillStyle = '#fff'; octx.fillText(c.name, x, y);
+  if (have >= cost) return;
+  const [gx, gy] = proj(ghost.at.x, ghost.at.y, 0.05);
+  octx.lineWidth = 7; octx.strokeStyle = '#000a'; octx.beginPath(); octx.arc(gx, gy, k * 0.95, 0, PI * 2); octx.stroke();
+  octx.lineWidth = 4; octx.strokeStyle = '#e15cff'; octx.beginPath(); octx.arc(gx, gy, k * 0.95, -PI / 2, -PI / 2 + PI * 2 * have / cost); octx.stroke();
 }
 // sparkle burst where a card lands
 function placeBurst(key, x, y) {
@@ -2082,6 +2094,7 @@ function drawOverlay(now) {
     octx.restore();
   }
   octx.globalAlpha = 1;
+  ghostLabel();
   drawFeel(now);
 }
 function statusRow(e, x, y, k) {
@@ -2109,6 +2122,7 @@ function draw(selKey, hover) {
   const now = performance.now() / 1000, dt = Math.min(0.05, now - lastT); lastT = now;
   if (warmGroup) { scene.remove(warmGroup); warmGroup = null; }
   if (S !== lastS) { resetViews(); lastS = S; warmUp(); }
+  else if (S.rewarm) { S.rewarm = false; warmUp(); }   // decks were just drafted
   const vs = myTeam() === 'red' ? -1 : 1;
   if (vs !== viewSign) { viewSign = vs; fitCamera(); }
   frameNo++;

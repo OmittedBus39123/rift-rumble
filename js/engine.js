@@ -21,7 +21,7 @@ const costOf = key => twist('cheap') ? 1 : CARDS[key].cost;
 const P = pid => S.players[pid];
 
 // UI layer fills these in
-const Hooks = { sfx() {}, draft() {}, end() {}, twist() {}, toast() {} };
+const Hooks = { sfx() {}, draft() {}, end() {}, twist() {}, toast() {}, dealt() {} };
 
 // ---------- Setup ----------
 function ent(o) {
@@ -45,12 +45,15 @@ function newBattle({ mode, seats, difficulty, me = 0, sandbox = false }) {
   NEXT_ID = 1;
   S = { mode, difficulty, me, time: 180, overtime: false, over: false, result: null, paused: false,
     ents: [], projs: [], bolts: [], zones: [], fx: [], texts: [],
-    players: seats.map((s, i) => makePlayer(i, s)), crowns: { blue: 0, red: 0 },
+    players: seats.map((s, i) => makePlayer(i, mode === 'triple' ? { ...s, deck: [] } : s)), crowns: { blue: 0, red: 0 },
     twist: null, lastTwist: null, twistT: 25, metT: 0, rainT: 0, shake: 0, draft: null, draftRounds: [],
     sandbox, marks: mode === 'chaos' && !sandbox ? [{ at: 120, boost: 1, label: 'MID-BATTLE PICK' }, { at: 60, boost: 2, label: 'FINAL MINUTE PICK' }] : [] };
   for (const t of ['blue', 'red']) S.ents.push(makeTower(t, true, 9, 29.4), makeTower(t, false, 3.5, 26.2), makeTower(t, false, 14.5, 26.2));
   if (mode === 'chaos' && !sandbox) {
     S.draftRounds = [{ boost: 0, label: 'PRE-BATTLE PICK 1 OF 2' }, { boost: 1, label: 'PRE-BATTLE PICK 2 OF 2' }];
+    nextDraftRound();
+  } else if (mode === 'triple') {
+    S.draftRounds = Array.from({ length: 8 }, (_, i) => ({ cards: true, label: `CARD ${i + 1} OF 8` }));
     nextDraftRound();
   }
 }
@@ -76,22 +79,42 @@ function makeOffers(p, boost, n = 3) {
   }
   return offers;
 }
+// Triple draft: three cards to choose from, never one you already have.
+// Decks stay playable: one champion and three spells at most, and something that can hit flyers.
+function makeCardOffers(p) {
+  const has = f => p.deck.filter(k => f(CARDS[k])).length, antiAir = c => c.type !== 'spell' && c.hitsAir;
+  const ok = Object.keys(CARDS).filter(k => !p.deck.includes(k)
+    && !(CARDS[k].champion && has(c => c.champion)) && !(CARDS[k].type === 'spell' && has(c => c.type === 'spell') >= 3)
+    && !(p.deck.length >= 6 && !has(antiAir) && !antiAir(CARDS[k])));
+  return shuffle(ok).slice(0, 3).map(k => ({ k, card: 1 }));
+}
 function aiDraft(p, boost) {
   const best = makeOffers(p, boost).sort((a, b) => rank(b.r) - rank(a.r))[0];
   if (best) p.mods[best.k] = best.r;
 }
 function nextDraftRound() {
   const r = S.draftRounds.shift();
-  if (!r) { S.draft = null; S.paused = false; return; }
+  if (!r) {
+    S.draft = null; S.paused = false;
+    if (S.mode === 'triple') {
+      for (const p of S.players) { const d = shuffle(p.deck); p.hand = d.slice(0, 4); p.queue = d.slice(4); }
+      Hooks.dealt();
+    }
+    return;
+  }
   S.paused = true; S.draft = { label: r.label, pending: {} };
-  for (const p of S.players) { if (p.ai) aiDraft(p, r.boost); else S.draft.pending[p.pid] = makeOffers(p, r.boost); }
+  for (const p of S.players) {
+    if (p.ai) { if (r.cards) p.deck.push(makeCardOffers(p)[0].k); else aiDraft(p, r.boost); }
+    else S.draft.pending[p.pid] = r.cards ? makeCardOffers(p) : makeOffers(p, r.boost);
+  }
   if (!Object.keys(S.draft.pending).length) return nextDraftRound();
   Hooks.draft(S.draft);
 }
 function chooseDraft(pid, i) {
   if (!S.draft || !S.draft.pending[pid]) return null;
   const o = S.draft.pending[pid][i]; if (!o) return null;
-  P(pid).mods[o.k] = o.r; delete S.draft.pending[pid];
+  if (o.card) P(pid).deck.push(o.k); else P(pid).mods[o.k] = o.r;
+  delete S.draft.pending[pid];
   if (!Object.keys(S.draft.pending).length) nextDraftRound();
   return o;
 }

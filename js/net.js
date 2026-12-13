@@ -1,14 +1,18 @@
 'use strict';
 // ============================================================
 //  Rift Rumble — online play
-//  The host's browser runs the real battle and streams snapshots
-//  ~15 times a second. Friends send their card plays to the host.
+//  The server runs the battle (battle.js) and streams snapshots ~15
+//  times a second; every player, the room leader too, is a 'client'.
+//  Without Node on the server, the host's browser runs it instead.
 // ============================================================
 const SNAP_DT = 1 / 15;
+const SHOW_DELAY = 120;   // ms: everyone shows each moment this long after it happened on the server
 const NET = {
   role: 'local',          // 'local' | 'host' | 'client'
   ws: null, id: null, code: null, hostId: null, ip: null, port: null,
   roster: [], pidOf: {},  // clientId -> pid
+  cloud: false, buf: [], clk: null, rtt: Infinity,   // clk: server clock minus ours
+  leads: () => NET.cloud && NET.id === NET.hostId,
   snapAcc: 0, snapAt: 0, inBattle: false,
   on: {},                 // UI callbacks: roster, error, start, draft, end, hostleft, closed
 
@@ -17,47 +21,85 @@ const NET = {
       if (NET.ws && NET.ws.readyState === 1) return res();
       if (location.protocol === 'file:') return rej(new Error('Open the game through server.py to play online.'));
       const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-      NET.ws = ws;
-      ws.onopen = () => { res(); clearInterval(NET.ka); NET.ka = setInterval(() => NET.raw({ t: 'ping' }), 20000); };   // keep-alive: tunnels drop quiet connections
+      NET.ws = ws; NET.heardAt = performance.now();
+      ws.onopen = () => { res(); NET.clk = null; NET.rtt = Infinity; for (let i = 0; i < 5; i++) setTimeout(NET.ping, i * 150); clearInterval(NET.ka); NET.ka = setInterval(NET.ping, 20000); };   // keep-alive: tunnels drop quiet connections
       ws.onerror = () => rej(new Error("Couldn't reach the game server. Check your internet, then try again."));
-      ws.onclose = () => { clearInterval(NET.ka); const was = NET.role; NET.ws = null; if (was !== 'local') NET.on.closed && NET.on.closed(); NET.role = 'local'; };
-      ws.onmessage = ev => { try { NET.handle(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
+      ws.onclose = () => { if (NET.ws !== ws) return; clearInterval(NET.ka); const was = NET.role; NET.ws = null; if (was === 'client' && NET.inBattle && NET.token) return NET.rejoin(); if (was !== 'local') NET.on.closed && NET.on.closed(); NET.role = 'local'; };
+      ws.onmessage = ev => { if (NET.ws !== ws) return; NET.heardAt = performance.now(); try { NET.handle(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
     });
   },
+  ping() { NET.raw({ t: 'ping', c: performance.now() }); },
   raw(o) { if (NET.ws && NET.ws.readyState === 1) NET.ws.send(JSON.stringify(o)); },
   toHost(msg) { NET.raw({ t: 'relay', to: 'host', msg }); },
   toAll(msg) { NET.raw({ t: 'relay', to: 'all', msg }); },
   toClient(id, msg) { NET.raw({ t: 'relay', to: id, msg }); },
-  leave() { if (NET.ws) NET.ws.close(); NET.ws = null; NET.role = 'local'; NET.inBattle = false; NET.code = null; NET.roster = []; },
+  leave() { NET.raw({ t: 'leave' }); const ws = NET.ws; NET.ws = null; clearInterval(NET.ka); NET.buf = []; NET.token = null; NET.retrying = false; if (ws) ws.close(); NET.on.status && NET.on.status(''); NET.role = 'local'; NET.inBattle = false; NET.code = null; NET.roster = []; },
 
   async create(name, deck) { await NET.connect(); NET.raw({ t: 'create', name, deck }); },
   async join(code, name, deck) { await NET.connect(); NET.raw({ t: 'join', code, name, deck }); },
 
+  // A friend's connection dropped mid-battle: keep trying to take the same seat back.
+  async rejoin() {
+    if (NET.retrying) return;
+    NET.retrying = true;
+    const token = NET.token, code = NET.code, until = performance.now() + 45000;
+    while (NET.retrying && performance.now() < until) {
+      NET.on.status && NET.on.status('Reconnecting…');
+      try {
+        await Promise.race([NET.connect(), new Promise((_, rej) => setTimeout(rej, 6000))]);
+        if (!NET.retrying) return;
+        NET.raw({ t: 'join', code, token }); NET.on.status && NET.on.status('');
+        NET.retrying = false; return;
+      } catch (e) { const ws = NET.ws; NET.ws = null; if (ws) ws.close(); }
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    if (!NET.retrying) return;
+    NET.retrying = false; NET.on.closed && NET.on.closed(); NET.leave();
+  },
+  // Runs every second in a friend's game: spots a dead connection or a stalled host.
+  watch() {
+    if (NET.role !== 'client' || !NET.inBattle || NET.retrying || !NET.ws) return;
+    const now = performance.now(), quiet = now - NET.heardAt;
+    if (quiet > 2000 || NET.cloud) NET.ping();   // the server always answers this
+    if (quiet > 8000) { const ws = NET.ws; NET.ws = null; clearInterval(NET.ka); ws.close(); return NET.rejoin(); }
+    const host = NET.roster.find(p => p.host);
+    if (S && S.mirror && !S.over) NET.on.status && NET.on.status(now / 1000 - NET.snapAt > 3 ? `Waiting for ${NET.cloud ? 'the server' : host ? host.name : 'the host'}…` : '');
+  },
+
   handle(m) {
     switch (m.t) {
-      case 'created': NET.role = 'host'; NET.id = m.id; NET.code = m.code; NET.hostId = m.id; NET.ip = m.ip; NET.port = m.port; break;
-      case 'joined': NET.role = 'client'; NET.id = m.id; NET.code = m.code; NET.hostId = m.hostId; break;
+      case 'pong': {
+        const now = performance.now(), rtt = now - m.c;
+        NET.rtt += 0.5;   // slowly forget old measurements
+        if (rtt <= NET.rtt) { NET.rtt = rtt; NET.clk = m.s + rtt / 2 - now; }
+        break;
+      }
+      case 'leader': NET.hostId = m.id; if (!NET.inBattle) NET.role = NET.leads() ? 'host' : 'client'; NET.on.leader && NET.on.leader(); break;
+      case 'created': NET.token = m.token; NET.cloud = !!m.cloud; NET.role = 'host'; NET.id = m.id; NET.code = m.code; NET.hostId = m.id; NET.ip = m.ip; NET.port = m.port; break;
+      case 'joined': NET.cloud = !!m.cloud; NET.role = 'client'; NET.id = m.id; NET.code = m.code; NET.hostId = m.hostId; NET.token = m.token; if (NET.inBattle && !m.started) { NET.inBattle = false; NET.on.lobby && NET.on.lobby(); } break;
       case 'roster': NET.roster = m.players; NET.on.roster && NET.on.roster(); break;
       case 'error': NET.on.error && NET.on.error(m.msg); break;
       case 'hostleft': NET.role = 'local'; NET.inBattle = false; NET.on.hostleft && NET.on.hostleft(); break;
       case 'left': if (NET.role === 'host') NET.playerLeft(m.id); break;
-      case 'msg': NET.role === 'host' ? NET.fromClient(m.from, m.msg) : NET.fromHost(m.msg); break;
+      case 'back': if (NET.role === 'host') NET.playerBack(m.id); break;
+      case 'msg': if (NET.cloud) return NET.fromServer(m); NET.role === 'host' ? NET.fromClient(m.from, m.msg) : NET.fromHost(m.msg); break;
     }
   },
 
   // ---------------- Host side ----------------
-  hostStart({ mode, format, difficulty, hostDeck, aiDeckFn }) {
+  hostStart({ mode, format, difficulty }) {
     const humans = NET.roster.slice(0, format === '2v2' ? 4 : 2);
     const teams = format === '2v2' ? ['blue', 'red', 'blue', 'red'] : ['blue', 'red'];
     NET.pidOf = {};
     const seats = teams.map((team, i) => {
       const h = humans[i];
-      if (h) { NET.pidOf[h.id] = i; return { team, deck: h.host ? hostDeck : (validDeck(h.deck) ? h.deck : aiDeckFn()), ai: false, name: h.name }; }
-      return { team, deck: aiDeckFn(), ai: true, name: 'Bot ' + (i + 1) };
+      if (h) { NET.pidOf[h.id] = i; return { team, deck: validDeck(h.deck) ? h.deck : aiDeck(), ai: false, name: h.name }; }
+      return { team, deck: aiDeck(), ai: true, name: 'Bot ' + (i + 1) };
     });
     NET.raw({ t: 'start' });
     NET.inBattle = true;
-    NET.toAll({ a: 'start', mode, difficulty, pidOf: NET.pidOf, seats: seats.map(s => ({ team: s.team, name: s.name, ai: s.ai, deck: s.deck })) });
+    NET.startMsg = { a: 'start', mode, difficulty, pidOf: NET.pidOf, seats: seats.map(s => ({ team: s.team, name: s.name, ai: s.ai, deck: mode === 'triple' ? [] : s.deck })) };
+    NET.toAll(NET.startMsg);
     return { mode, seats, difficulty, me: NET.pidOf[NET.id] };
   },
   fromClient(cid, msg) {
@@ -77,6 +119,15 @@ const NET = {
       Hooks.toast(`${S.players[pid].name} left. A bot took over.`);
     }
   },
+  playerBack(cid) {
+    const pid = NET.pidOf[cid];
+    if (!S || pid === undefined || !S.players[pid]) return;
+    S.players[pid].ai = false;
+    NET.startMsg.seats.forEach((s, i) => { s.deck = S.players[i].deck; });
+    NET.toClient(cid, NET.startMsg);
+    if (S.draft && S.draft.pending[pid]) NET.toClient(cid, { a: 'draft', label: S.draft.label, offers: S.draft.pending[pid] });
+    Hooks.toast(`${S.players[pid].name} is back!`);
+  },
   sendDraft(draft) {
     for (const [cid, pid] of Object.entries(NET.pidOf)) {
       if (+cid === NET.id) continue;
@@ -93,14 +144,28 @@ const NET = {
   },
 
   // ---------------- Client side ----------------
+  // Messages wait until the shared show time, so every screen shows the same moment.
+  fromServer(m) {
+    if (m.msg.a === 'start' || m.msg.a === 'lobby' || NET.clk === null) return NET.fromHost(m.msg);
+    NET.buf.push({ at: m.ts - NET.clk + SHOW_DELAY, msg: m.msg });
+    if (NET.buf.length > 60) NET.buf.splice(NET.buf.findIndex(b => b.msg.a === 'snap'), 1);   // screen was off: old moments don't matter
+  },
   fromHost(msg) {
-    if (msg.a === 'start') { NET.inBattle = true; NET.on.start && NET.on.start(msg); }
+    if (msg.a === 'start') { NET.inBattle = true; NET.buf = []; if (NET.cloud) NET.role = 'client'; NET.on.start && NET.on.start(msg); }
     else if (msg.a === 'snap') applySnapshot(msg.s);
     else if (msg.a === 'draft') NET.on.draft && NET.on.draft(msg);
-    else if (msg.a === 'lobby') { NET.inBattle = false; NET.on.lobby && NET.on.lobby(); }
+    else if (msg.a === 'decks') { if (S && S.mirror) { msg.d.forEach((d, i) => { S.players[i].deck = d; }); S.rewarm = true; } }
+    else if (msg.a === 'lobby') { NET.inBattle = false; NET.buf = []; if (NET.leads()) NET.role = 'host'; NET.on.lobby && NET.on.lobby(); }
+    else if (msg.a === 'toast') NET.on.toast && NET.on.toast(msg.s);
   },
   clientFrame(dt) {
     if (NET.role !== 'client' || !S || !S.mirror) return;
+    const now = performance.now();
+    while (NET.buf.length && NET.buf[0].at <= now) {
+      const b = NET.buf.shift();
+      NET.fromHost(b.msg);
+      if (b.msg.a === 'snap' && now - b.at < 50) NET.snapAt = b.at / 1000;   // glide from the exact show time, not from this frame
+    }
     const k = clamp((performance.now() / 1000 - NET.snapAt) / SNAP_DT, 0, 1);
     for (const e of S.ents) if (e._x1 !== undefined) { e.x = e._x0 + (e._x1 - e._x0) * k; e.y = e._y0 + (e._y1 - e._y0) * k; }
     for (const p of S.projs) if (p._x1 !== undefined) { p.x = p._x0 + (p._x1 - p._x0) * k; p.y = p._y0 + (p._y1 - p._y0) * k; }
@@ -111,6 +176,8 @@ const NET = {
     S.shake = Math.max(0, S.shake - dt);
   },
 };
+
+setInterval(() => NET.watch(), 1000);
 
 // ---------------- Snapshots ----------------
 const r2 = v => Math.round(v * 100) / 100;
@@ -135,6 +202,7 @@ function snapshot() {
   };
 }
 function makeMirror(msg, me) {
+  NET.snapAt = performance.now() / 1000;
   S = { mirror: true, mode: msg.mode, difficulty: msg.difficulty, me, time: 180, overtime: false, over: false, result: null, paused: true,
     ents: [], projs: [], bolts: [], zones: [], fx: [], texts: [], crowns: { blue: 0, red: 0 }, twist: null, lastTwist: null, twistT: 25, shake: 0,
     players: msg.seats.map((s, i) => ({ pid: i, team: s.team, name: s.name, ai: s.ai, energy: 5, hand: [], queue: [], mods: {}, abilityCd: 0, champ: null, deck: s.deck || [] })),

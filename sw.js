@@ -12,8 +12,11 @@ const FILES = [
     'postprocessing/EffectComposer', 'postprocessing/ShaderPass', 'postprocessing/UnrealBloomPass'].map(f => THREE_EX + f + '.js'),
 ];
 
+// card pictures: nice to have, so a missing one never blocks the update
+const ART = ['squire', 'slingers', 'golem', 'swarm', 'mage', 'ram', 'brute', 'wisp'].map(k => `/icons/card-${k}.jpg`);
+
 self.addEventListener('install', e => e.waitUntil(
-  caches.open(CACHE).then(c => c.addAll(FILES.map(u => new Request(u, { mode: 'cors', cache: 'no-cache' })))).then(() => self.skipWaiting())
+  caches.open(CACHE).then(c => c.addAll(FILES.map(u => new Request(u, { mode: 'cors', cache: 'no-cache' }))).then(() => Promise.all(ART.map(u => c.add(u).catch(() => {}))))).then(() => self.skipWaiting())
 ));
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('rift-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())

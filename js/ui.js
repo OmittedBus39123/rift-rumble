@@ -7,9 +7,12 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
-const validDeck = d => Array.isArray(d) && d.length === 8 && new Set(d).size === 8 && d.every(k => CARDS[k]) && d.filter(isChampion).length <= 1;
-const aiDeck = () => pick(PRESETS).cards.slice();
 
+// Cards with a painted picture (icons/card-<key>.jpg). The rest show their emoji.
+const ART = new Set(['squire', 'slingers', 'golem', 'swarm', 'mage', 'ram', 'brute', 'wisp']);
+const picOf = k => ART.has(k) ? `<img class="pic" src="icons/card-${k}.jpg" alt="" draggable="false" onerror="noPic(this,'${k}')">` : CARDS[k].icon;
+function noPic(img, k) { ART.delete(k); const b = img.parentNode; b.classList.remove('art'); b.textContent = CARDS[k].icon; }
+function setPic(el, k) { el.innerHTML = picOf(k); el.classList.toggle('art', ART.has(k)); }
 let myDeck = validDeck(store.get('rr_deck')) ? store.get('rr_deck') : PRESETS[0].cards.slice();
 let editDeck = myDeck.slice();
 let difficulty = DIFF[store.get('rr_diff')] ? store.get('rr_diff') : 'normal';
@@ -102,6 +105,14 @@ Hooks.draft = draft => {
   if (draft.pending[S.me]) showDraft(draft.label, draft.pending[S.me]);
   else showDraftWaiting();
 };
+Hooks.dealt = () => {   // triple draft finished: everyone learns the decks, so models are ready before they appear
+  S.rewarm = true; handSig = '';
+  if (NET.role === 'host') NET.toAll({ a: 'decks', d: S.players.map(p => p.deck) });
+};
+function endButtons() {
+  const guest = NET.role === 'client' && !NET.leads();
+  $('#rematchBtn').classList.toggle('hidden', guest); $('#endWait').classList.toggle('hidden', !guest);
+}
 Hooks.end = res => {
   const battle = S;
   setTimeout(() => {
@@ -113,8 +124,7 @@ Hooks.end = res => {
     $('#endCrowns').textContent = `${format === '2v2' || S.players.length > 2 ? 'Your team' : 'You'} ${mineC} 👑  —  ${theirC} 👑 Enemy`;
     $('#endNote').textContent = res.note || '';
     $('#rematchBtn').className = 'btn ' + (lastMode === 'chaos' ? 'chaos' : 'classic');
-    $('#rematchBtn').classList.toggle('hidden', NET.role === 'client');
-    $('#endWait').classList.toggle('hidden', NET.role !== 'client');
+    endButtons();
     show('end'); SFX.play(outcome === 'win' ? 'win' : 'lose'); celebrate(mineC, outcome === 'win');
   }, 1900);
 };
@@ -151,7 +161,7 @@ function renderSandbox() {
   $('#sandbox').classList.toggle('hidden', !on);
   $('#row').classList.toggle('hidden', on); $('#energy').classList.toggle('hidden', on);
   if (!on) return;
-  $('#sbCards').innerHTML = Object.keys(CARDS).map(k => `<div class="sbc ${k === sbKey ? 'on' : ''} ${CARDS[k].champion ? 'champ' : ''}" data-k="${k}" title="${CARDS[k].name}"><span>${CARDS[k].icon}</span><b>${CARDS[k].name}</b></div>`).join('');
+  $('#sbCards').innerHTML = Object.keys(CARDS).map(k => `<div class="sbc ${k === sbKey ? 'on' : ''} ${CARDS[k].champion ? 'champ' : ''}" data-k="${k}" title="${CARDS[k].name}"><span>${picOf(k)}</span><b>${CARDS[k].name}</b></div>`).join('');
   $('#sbSide').textContent = sbSide === 'blue' ? '🔵 Your team' : '🔴 Enemy team';
   $('#sbSide').className = 'chip ' + sbSide;
   $('#sbTier').textContent = sbTier ? RARITY[sbTier].label : 'No upgrade';
@@ -184,11 +194,17 @@ let offers = [];
 function showDraft(label, list) {
   offers = list; sel = -1;
   $('#dround').textContent = label;
-  $('#dsub').textContent = 'Choose an upgrade for one of your cards. Everyone else is picking too.';
+  const cards = lastMode === 'triple';
+  $('#dsub').textContent = cards ? 'Pick one card for your deck. Everyone else is picking too.' : 'Choose an upgrade for one of your cards. Everyone else is picking too.';
   $('#dopts').innerHTML = offers.map((o, i) => {
+    if (o.card) {
+      const c = CARDS[o.k];
+      return `<div class="dopt" data-i="${i}" style="--rc:${c.champion ? '#ffd34d' : '#5aa2ff'}"><div class="di">${picOf(o.k)}</div>
+        <div><div class="dr">${typeLabel(c)} · ${c.cost} energy</div><div class="dn">${c.name}</div><div class="dd">${c.desc}</div></div></div>`;
+    }
     const c = CARDS[o.k], mod = MODS[o.k][o.r], cur = me().mods[o.k];
     return `<div class="dopt" data-i="${i}" style="--rc:${RARITY[o.r].col}">
-      <div class="di">${c.icon}</div>
+      <div class="di">${picOf(o.k)}</div>
       <div><div class="dr">${RARITY[o.r].label} · ${c.name}${cur ? ' · replaces ' + MODS[o.k][cur].name : ''}</div>
       <div class="dn">${mod.name}</div><div class="dd">${mod.desc}</div></div></div>`;
   }).join('');
@@ -202,6 +218,13 @@ function showDraftWaiting() {
   renderModList(); show('draft');
 }
 function renderModList() {
+  const cards = lastMode === 'triple';
+  $('#draft .dtitle').textContent = cards ? '🃏 TRIPLE DRAFT' : '🌀 CHAOS PICK';
+  $('#modLabel').textContent = cards ? `YOUR DECK (${me().deck.length}/8)` : 'YOUR UPGRADES';
+  if (cards) {
+    $('#myMods').innerHTML = me().deck.map(k => `<span class="emod" style="border-color:#5aa2ff">${CARDS[k].icon} ${CARDS[k].name}</span>`).join('') || '<span style="color:#667;font-size:12px">None yet</span>';
+    return;
+  }
   const entries = Object.entries(me().mods);
   $('#myMods').innerHTML = entries.length
     ? entries.map(([k, r]) => `<span class="emod" style="border-color:${RARITY[r].col}">${CARDS[k].icon} ${MODS[k][r].name}</span>`).join('')
@@ -211,10 +234,10 @@ $('#dopts').addEventListener('click', ev => {
   const el = ev.target.closest('.dopt'); if (!el) return;
   const i = +el.dataset.i, o = offers[i]; if (!o) return;
   SFX.play('pick');
-  if (NET.role === 'client') { me().mods[o.k] = o.r; NET.toHost({ a: 'pick', i }); showDraftWaiting(); return; }
+  if (NET.role === 'client') { if (o.card) me().deck.push(o.k); else me().mods[o.k] = o.r; NET.toHost({ a: 'pick', i }); showDraftWaiting(); return; }
   chooseDraft(S.me, i); handSig = '';
   if (S.paused && !(S.draft && S.draft.pending[S.me])) showDraftWaiting();
-  if (!S.paused) toast(`${CARDS[o.k].icon} ${MODS[o.k][o.r].name} equipped!`);
+  if (!S.paused) toast(o.card ? 'Deck ready. Battle!' : `${CARDS[o.k].icon} ${MODS[o.k][o.r].name} equipped!`);
 });
 
 // ---------- HUD ----------
@@ -223,7 +246,7 @@ let handEls = null, slotKeys = [], handOwner = null, lastNext = '';
 function ensureHand() {
   if (handEls && handOwner === S) return;
   $('#hand').innerHTML = [0, 1, 2, 3].map(i => `<div class="card" data-i="${i}"><div class="fill"></div><div class="cost"></div><div class="ico"></div><div class="nm"></div><div class="mod"></div><div class="onfield">ON FIELD</div></div>`).join('');
-  handEls = [...document.querySelectorAll('#hand .card')].map(el => ({ el, cost: el.querySelector('.cost'), ico: el.querySelector('.ico'), nm: el.querySelector('.nm'), mod: el.querySelector('.mod'), fill: el.querySelector('.fill'), of: el.querySelector('.onfield'), wasNo: false }));
+  handEls = [...document.querySelectorAll('#hand .card')].map(el => ({ el, cost: el.querySelector('.cost'), ico: el.querySelector('.ico'), nm: el.querySelector('.nm'), mod: el.querySelector('.mod'), fill: el.querySelector('.fill'), of: el.querySelector('.onfield'), wasNo: false, spent: 0 }));
   slotKeys = [null, null, null, null]; handOwner = S; lastNext = '';
 }
 function updateHand(P0, champOn) {
@@ -233,11 +256,15 @@ function updateHand(P0, champOn) {
     const r = P0.mods[k], id = k + ':' + (r || '');
     if (slotKeys[i] !== id) {
       const replaced = slotKeys[i] !== null;
-      slotKeys[i] = id;
-      h.ico.textContent = c.icon; h.nm.textContent = c.name;
+      slotKeys[i] = id; h.spent = 0;
+      setPic(h.ico, k); h.nm.textContent = c.name;
       h.mod.style.display = r ? '' : 'none';
       if (r) { h.mod.textContent = MODS[k][r].name; h.mod.style.background = RARITY[r].col; }
-      if (replaced) { h.el.classList.remove('dealt'); void h.el.offsetWidth; h.el.classList.add('dealt'); }
+      if (replaced) {   // slides over from the Next box
+        const a = $('#next').getBoundingClientRect(), b = h.el.parentNode.getBoundingClientRect();
+        h.el.style.setProperty('--dx', a.left + a.width / 2 - b.left - h.el.offsetLeft + h.el.parentNode.offsetLeft - h.el.offsetWidth / 2 + 'px');
+        h.el.classList.remove('dealt'); void h.el.offsetWidth; h.el.classList.add('dealt');
+      }
     }
     const cost = costOf(k), blocked = !!(c.champion && champOn), no = cost > P0.energy || blocked, cl = h.el.classList;
     if (h.cost.textContent !== String(cost)) h.cost.textContent = cost;
@@ -245,12 +272,16 @@ function updateHand(P0, champOn) {
     for (const rr of RARITIES) cl.toggle('m-' + rr, r === rr);
     if (h.wasNo && !no) { cl.remove('ready'); void h.el.offsetWidth; cl.add('ready'); }   // little pop when it becomes affordable
     h.wasNo = no;
+    if (h.spent && performance.now() - h.spent > 1500) h.spent = 0;   // the server said no: the card comes back
+    cl.toggle('spent', !!h.spent);
     h.of.style.display = blocked ? '' : 'none';
     h.fill.style.height = blocked ? '0%' : (Math.max(0, 1 - P0.energy / cost) * 100).toFixed(1) + '%';
   });
 }
-function flyCard(i, tx, ty) {
+function flyCard(i, tx, ty, carried) {
   const h = handEls && handEls[i]; if (!h) return;
+  h.spent = performance.now();          // the slot stays empty until the next card arrives
+  if (carried) return;                  // it already turned into the troop in your hand
   const r = h.el.getBoundingClientRect();
   const c = h.el.cloneNode(true);
   c.classList.remove('sel', 'dealt', 'no', 'ready'); c.classList.add('flycard');
@@ -270,7 +301,7 @@ function renderHUD() {
   if (sig !== handSig) {
     handSig = sig;
     const nk = P0.queue[0];
-    $('#next').textContent = nk ? CARDS[nk].icon : '';
+    if (nk) setPic($('#next'), nk); else $('#next').textContent = '';
     $('#next').style.borderColor = nk && P0.mods[nk] ? RARITY[P0.mods[nk]].col : '';
     if (nk && nk !== lastNext) { const n = $('#next'); n.classList.remove('pop'); void n.offsetWidth; n.classList.add('pop'); lastNext = nk; }
     const em = []; for (const p of S.players) if (p.team === foeT) for (const [k, r] of Object.entries(p.mods)) em.push([k, r]);
@@ -308,7 +339,7 @@ function selectedKey() {
   if (S.sandbox) return sbKey;
   return sel >= 0 ? me().hand[sel] : null;
 }
-function tryDeploy(p) {
+function tryDeploy(p, carried) {
   if (!battleLive() || !p) return;
   if (S.sandbox) {
     if (!sbKey) return;
@@ -320,16 +351,16 @@ function tryDeploy(p) {
   if (sel < 0) return;
   const P0 = me(), key = P0.hand[sel];
   if (!key) return;
-  p = snapPlace(key, p);
+  p = legalNear(key, p);
   if (CARDS[key].champion && P0.champ && P0.champ.alive) { toast('Your champion is already on the field'); SFX.play('error'); return; }
   if (!canDeploy(P0.team, p.x, p.y, key)) { toast(CARDS[key].type === 'building' ? 'Buildings go on your side, clear of towers' : "Can't deploy there"); SFX.play('error'); return; }
   const short = costOf(key) - P0.energy;
-  if (short > 3) { toast('Not enough energy'); SFX.play('error'); bump($('#energy')); return; }
+  if (short > 1) { toast('Not enough energy'); SFX.play('error'); bump($('#energy')); return; }
   if (short > 0) { queued = { idx: sel, key, x: p.x, y: p.y, queued: true }; sel = -1; SFX.play('queue'); buzz(8); return; }   // drops by itself when energy arrives
   const [cx, cy] = tileToClient(p.x, p.y, 0.4);
-  if (NET.role === 'client') { flyCard(sel, cx, cy); NET.toHost({ a: 'play', idx: sel, x: p.x, y: p.y }); sel = -1; SFX.play('deploy'); placeBurst(key, p.x, p.y); landed(key); return; }
+  if (NET.role === 'client') { flyCard(sel, cx, cy, carried); NET.toHost({ a: 'play', idx: sel, x: p.x, y: p.y }); sel = -1; SFX.play('deploy'); placeBurst(key, p.x, p.y); landed(key); return; }
   const idx = sel;
-  if (play(S.me, idx, p.x, p.y)) { flyCard(idx, cx, cy); placeBurst(key, p.x, p.y); landed(key); sel = -1; }
+  if (play(S.me, idx, p.x, p.y)) { flyCard(idx, cx, cy, carried); placeBurst(key, p.x, p.y); landed(key); sel = -1; }
 }
 function landed(key) { const big = costOf(key) >= 5; buzz(big ? 35 : 18); punch(big ? 0.03 : 0.012); }
 // a card placed a moment early goes down as soon as there's enough energy
@@ -345,7 +376,7 @@ function tryAbility() {
   if (NET.role === 'client') NET.toHost({ a: 'ability' });
   else if (!useAbility(S.me)) SFX.play('error');
 }
-// ---- Carrying a card with a finger ----
+// ---- Carrying a card with a finger or the mouse ----
 // The aim point floats above the fingertip so your thumb never hides it, and
 // slides to the nearest spot where the card is allowed.
 function legalNear(key, p) {
@@ -361,20 +392,20 @@ function legalNear(key, p) {
 function aimAt(ev) {
   const key = selectedKey(), top = $('#bar').getBoundingClientRect().top;
   if (!key || (ev.clientY >= top && !drag.field)) return null;         // still over the cards
-  const lift = Math.min(clamp((drag.moved - 12) * 0.9, 0, 58), Math.max(12, (top - ev.clientY) * 0.9));
+  const lift = drag.mouse ? 0 : Math.min(clamp((drag.moved - 12) * 0.9, 0, 58), Math.max(12, (top - ev.clientY) * 0.9));
   let x = ev.clientX, y = Math.min(ev.clientY, top - 1) - lift, p = screenToTile(x, y);
   const r = cv.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
   for (let i = 0; !p && i < 24; i++) { x += (cx - x) * 0.06; y += (cy - y) * 0.06; p = screenToTile(x, y); }   // just off the edge: pull back on
   return p && legalNear(key, p);
 }
-function startDrag(ev, o) { drag = Object.assign({ id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, moved: 0 }, o); }
+function startDrag(ev, o) { drag = Object.assign({ id: ev.pointerId, mouse: ev.pointerType === 'mouse', sx: ev.clientX, sy: ev.clientY, moved: 0 }, o); }
 function moveDrag(ev) {
   drag.moved = Math.max(drag.moved, Math.hypot(ev.clientX - drag.sx, ev.clientY - drag.sy));
   const was = hover; hover = aimAt(ev);
   if (hover && was && (Math.floor(hover.x) !== Math.floor(was.x) || Math.floor(hover.y) !== Math.floor(was.y)) && navigator.vibrate) buzz(3);
   const h = !drag.field && handEls && handEls[sel]; if (!h) return;
   h.el.classList.add('carried'); h.el.classList.toggle('out', !!hover);
-  h.el.style.transform = hover ? 'scale(.82)' : `translate(${ev.clientX - drag.sx}px, ${ev.clientY - drag.sy - 12}px) scale(1.1)`;
+  h.el.style.transform = `translate(${ev.clientX - drag.sx}px, ${ev.clientY - drag.sy - (drag.mouse ? 0 : 12)}px) scale(${hover ? 0.3 : 1.1})`;   // shrinks into the troop
 }
 function endDrag() {
   drag = null;
@@ -382,7 +413,7 @@ function endDrag() {
 }
 function dropDrag(ev) {
   const d = drag, p = aimAt(ev), tapped = d.moved < 12; endDrag(); hover = null;
-  if (p) return tryDeploy(p);
+  if (p) return tryDeploy(p, !d.field);
   if (tapped ? d.wasSel : true) { if (sel >= 0) SFX.play('drop'); sel = -1; }    // tap again, or carry it back, to put it away
 }
 function selectCard(i) {
@@ -398,8 +429,7 @@ $('#hand').addEventListener('pointerdown', ev => {
   SFX.unlock();
   const c = ev.target.closest('.card'); if (!c || !battleLive() || S.sandbox) return;
   const i = +c.dataset.i; ev.preventDefault();
-  if (ev.pointerType === 'mouse') { selectCard(i); dragging = sel >= 0; return; }
-  if (drag) return;
+  if (drag || ev.button > 0 || handEls[i].spent) return;
   const wasSel = sel === i; if (!wasSel) selectCard(i);
   startDrag(ev, { wasSel, field: false }); SFX.play('lift'); buzz(8);
 });
@@ -416,6 +446,7 @@ function setCamMode(mode) {
   updateCamUI();
 }
 function updateCamUI() {
+  cv.style.cursor = CAM.mode !== 'fixed' ? 'grab' : '';
   $('#camBtn').classList.toggle('on', CAM.mode === 'free');
   $('#possessBtn').classList.toggle('on', CAM.mode === 'possess' || possessArm);
   $('#possessBar').classList.toggle('hidden', CAM.mode !== 'possess');
@@ -448,12 +479,13 @@ function canvasClick(p) {
   if (possessArm) { const e = pickOwnTroop(p); if (e) doPossess(e); else toast('Tap one of YOUR troops'); return; }
   tryDeploy(p);
 }
-const mouse = { x: 0, y: 0, cx: 0, cy: 0, vx: 0, rot: 0, type: 'mouse', over: false };
+const mouse = { x: 0, y: 0, type: 'mouse', over: false };
 window.addEventListener('pointermove', ev => {
   const r = cv.getBoundingClientRect();
-  mouse.vx = ev.clientX - mouse.x; mouse.x = ev.clientX; mouse.y = ev.clientY; mouse.type = ev.pointerType;
+  mouse.x = ev.clientX; mouse.y = ev.clientY; mouse.type = ev.pointerType;
   mouse.over = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom && !ev.target.closest('#bar, #hudBtns, #possessBar, #joy, #attackBtn, #abilityBtn, #sandbox');
-  if (drag) { if (ev.pointerId === drag.id) moveDrag(ev); } else hover = toWorld(ev);
+  if (drag) { if (ev.pointerId !== drag.id) return; if (drag.mouse && !ev.buttons) { endDrag(); hover = null; } else moveDrag(ev); }
+  else { const k = mouse.over && !S?.sandbox && selectedKey(); hover = toWorld(ev); if (k && hover) hover = legalNear(k, hover); else if (selectedKey() && !mouse.over) hover = null; }
   const pt = ptrs.get(ev.pointerId); if (!pt || screen !== 'battle') return;
   const dx = ev.clientX - pt.x, dy = ev.clientY - pt.y;
   pt.x = ev.clientX; pt.y = ev.clientY;
@@ -519,26 +551,6 @@ $('#releaseBtn').addEventListener('click', () => releasePossess());
   const end = ev => { if (ev.pointerId !== jid) return; jid = null; joyVec = { x: 0, y: 0 }; knob.style.transform = ''; };
   joy.addEventListener('pointerup', end); joy.addEventListener('pointercancel', end);
 })();
-// a little card follows the mouse while a card is selected; the system cursor hides
-let ccKey = '';
-function cursorTick(dt) {
-  const key = selectedKey(), cc = $('#cursorCard');
-  const show = !!key && mouse.over && mouse.type === 'mouse' && battleLive();
-  cv.style.cursor = show ? 'none' : (CAM.mode !== 'fixed' ? 'grab' : '');
-  if (!show) { cc.classList.add('hidden'); mouse.cx = mouse.x; mouse.cy = mouse.y; return; }
-  if (cc.classList.contains('hidden')) { cc.classList.remove('hidden'); cc.classList.remove('pop'); void cc.offsetWidth; cc.classList.add('pop'); }
-  if (ccKey !== key + (S.sandbox ? sbTier : '')) {
-    ccKey = key + (S.sandbox ? sbTier : '');
-    cc.querySelector('.ci').textContent = CARDS[key].icon;
-    cc.querySelector('.cc').textContent = S.sandbox ? '∞' : costOf(key);
-  }
-  const p = hover && snapPlace(key, hover);
-  cc.classList.toggle('bad', !p || !placeOk(key, p));
-  const k = Math.min(1, dt * 22);
-  mouse.cx += (mouse.x + 16 - mouse.cx) * k; mouse.cy += (mouse.y + 14 - mouse.cy) * k;
-  mouse.rot += (clamp(mouse.vx * 1.4, -28, 28) - 6 - mouse.rot) * Math.min(1, dt * 10); mouse.vx *= 0.8;
-  cc.style.transform = `translate(${mouse.cx}px, ${mouse.cy}px) rotate(${mouse.rot}deg)`;
-}
 
 // per-frame: WASD / joystick drive the free camera or the possessed troop
 function controlTick(dt) {
@@ -611,8 +623,8 @@ $('#resumeBtn').addEventListener('click', togglePause);
 $('#quitBtn').addEventListener('click', () => { userPaused = false; NET.leave(); goMenu(); });
 $('#muteBtn').addEventListener('click', () => { muted = !muted; store.set('rr_mute', muted); $('#muteBtn').textContent = muted ? '🔇' : '🔊'; });
 $('#muteBtn').textContent = muted ? '🔇' : '🔊';
-$('#rematchBtn').addEventListener('click', () => NET.role === 'host' ? hostLaunch() : startLocal(lastMode));
-$('#endMenu').addEventListener('click', () => { if (NET.role === 'host') { NET.toAll({ a: 'lobby' }); NET.raw({ t: 'reopen' }); NET.inBattle = false; openLobbyRoom(); } else { NET.leave(); goMenu(); } });
+$('#rematchBtn').addEventListener('click', () => NET.role === 'host' || NET.leads() ? hostLaunch() : startLocal(lastMode));
+$('#endMenu').addEventListener('click', () => { if (NET.leads()) NET.raw({ t: 'reopen' }); else if (NET.role === 'host') { NET.toAll({ a: 'lobby' }); NET.raw({ t: 'reopen' }); NET.inBattle = false; openLobbyRoom(); } else { NET.leave(); goMenu(); } });
 
 // ---------- Menu ----------
 function goMenu() {
@@ -635,7 +647,7 @@ $('#fmtSeg').addEventListener('click', ev => { const b = ev.target.closest('butt
 const typeLabel = c => c.champion ? 'Champion' : c.type === 'spell' ? 'Spell' : c.type === 'building' ? 'Building' : (c.air ? 'Air troop' : 'Troop');
 function cardTile(k, extra = '') {
   const c = CARDS[k];
-  return `<div class="card ${extra} ${c.champion ? 'champ' : ''}" data-k="${k}"><div class="cost">${c.cost}</div><div class="ico">${c.icon}</div><div class="nm">${c.name}</div><div class="type">${typeLabel(c)}</div></div>`;
+  return `<div class="card ${extra} ${c.champion ? 'champ' : ''}" data-k="${k}"><div class="cost">${c.cost}</div><div class="ico ${ART.has(k) ? 'art' : ''}">${picOf(k)}</div><div class="nm">${c.name}</div><div class="type">${typeLabel(c)}</div></div>`;
 }
 function renderDeck() {
   $('#deckSlots').innerHTML = Array.from({ length: 8 }, (_, i) => editDeck[i] ? cardTile(editDeck[i]) : '<div class="slot">+</div>').join('');
@@ -682,7 +694,7 @@ function statRows(c) {
 function openInfo(k) {
   const c = CARDS[k], inDeck = editDeck.includes(k);
   $('#infoPanel').innerHTML = `
-    <div class="ihead"><div class="big">${c.icon}</div><div><div class="t1">${c.name}</div><div class="t2">${typeLabel(c)} · ${c.cost} energy</div></div></div>
+    <div class="ihead"><div class="big">${picOf(k)}</div><div><div class="t1">${c.name}</div><div class="t2">${typeLabel(c)} · ${c.cost} energy</div></div></div>
     <p style="margin:10px 0 0;color:#c3cadc;font-size:14px">${c.desc}</p>
     ${c.ability ? `<div class="mrow" style="border-color:#ffd34d"><div class="r" style="color:#ffd34d">ABILITY · ${c.ability.cost} energy · ${c.ability.cd}s cooldown</div><div class="n">${c.ability.icon} ${c.ability.name}</div><div class="d">${c.ability.desc}</div></div>` : ''}
     <div class="stats">${statRows(c).map(([a, b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('')}</div>
@@ -756,8 +768,9 @@ function renderLobby() {
   $('#clientWait').classList.toggle('hidden', host);
 }
 function hostLaunch() {
+  if (NET.cloud) return NET.raw({ t: 'start', mode: lobbyMode, format: lobbyFormat, difficulty });   // the server runs it
   format = lobbyFormat;
-  const cfg = NET.hostStart({ mode: lobbyMode, format: lobbyFormat, difficulty, hostDeck: myDeck, aiDeckFn: aiDeck });
+  const cfg = NET.hostStart({ mode: lobbyMode, format: lobbyFormat, difficulty });
   enterBattle(lobbyMode);
   newBattle(cfg);
 }
@@ -765,24 +778,28 @@ NET.on.roster = () => { if (screen === 'lobby') openLobbyRoom(); };
 NET.on.error = msg => { $('#lobbyErr').textContent = msg; NET.leave(); };
 NET.on.hostleft = () => { toast('The host left the game.'); goMenu(); };
 NET.on.closed = () => { if (screen !== 'menu') { toast('Disconnected from the game server.'); goMenu(); } };
+NET.on.status = msg => { const el = $('#netMsg'); if (el.textContent !== msg) el.textContent = msg; };
+NET.on.leader = () => { if (screen === 'lobby') openLobbyRoom(); else endButtons(); if (NET.leads()) toast('You now lead the room.'); };
+NET.on.toast = toast;
 NET.on.lobby = () => openLobbyRoom();
 NET.on.start = msg => {
   format = msg.seats.length > 2 ? '2v2' : '1v1';
   enterBattle(msg.mode);
   makeMirror(msg, msg.pidOf[NET.id]);
-  if (msg.mode === 'chaos') showDraftWaiting();
+  if (msg.mode !== 'classic') showDraftWaiting();
 };
-NET.on.draft = msg => { if (screen === 'battle') showDraft(msg.label, msg.offers); };
+NET.on.draft = msg => { if (S && S.mirror) S.paused = true; if (screen === 'battle') showDraft(msg.label, msg.offers); };
 
 // ---------- Main loop ----------
 let last = performance.now(), lastFrameAt = performance.now();
 function frame(now) {
+  requestAnimationFrame(frame);   // ask first, so one error can't freeze the game for good
   lastFrameAt = performance.now();
   const dt = clamp((now - last) / 1000, 0, 0.05); last = now;
   if (drag && !battleLive()) { endDrag(); hover = null; sel = S && S.sandbox ? sel : -1; }   // paused mid-drag: the card goes back
   if (S) {
     if (screen === 'battle') {
-      controlTick(dt); cursorTick(dt); queueTick();
+      controlTick(dt); queueTick();
       const sim = dt * (NET.role === 'client' ? 1 : feelSpeed(dt));   // slow motion when a tower falls
       if (NET.role === 'client') NET.clientFrame(dt);
       else if (!userPaused || NET.role === 'host') update(sim);
@@ -794,7 +811,6 @@ function frame(now) {
     if (!selKey && queued) draw(queued.key, queued); else draw(selKey, hover);
     if (screen === 'battle') { renderHUD(); feelTick(dt); }
   }
-  requestAnimationFrame(frame);
 }
 // Browsers pause animation frames in background tabs. A host must keep the
 // battle running for everyone, so a worker heartbeat drives it while hidden.
